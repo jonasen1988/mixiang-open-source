@@ -8,7 +8,9 @@ Mixiang keeps your passwords, one-time codes, renewal dates and notes in one enc
 
 The current source version is `1.18.0+61`. **The app interface is in Simplified Chinese.** No subscription is required. This edition includes an optional AI assistant and excludes person-to-person chat, its server and push notifications. You choose whether to configure sync, Qiniu backups or an AI provider. Third-party services may charge fees.
 
-> [GitHub release v1.16.0](https://github.com/jonasen1988/mixiang-open-source/releases/tag/v1.16.0) is still under MIT. For Android, four-platform sync or the option to enter your own recovery key, [build from the current source](#building-locally) or [use GitHub Actions](#github-actions-builds).
+**[Download the Android APK](https://github.com/jonasen1988/mixiang-open-source/releases/download/v1.18.0/Mixiang-Android.apk)** · [All four platforms](https://github.com/jonasen1988/mixiang-open-source/releases/tag/v1.18.0) · [SHA-256 checksums](https://github.com/jonasen1988/mixiang-open-source/releases/download/v1.18.0/SHA256SUMS.txt)
+
+> Android builds use a temporary signing key. If an update fails, export an encrypted backup from the installed app and verify that you can restore it before uninstalling. Uninstalling deletes local data.
 
 ## Features
 

@@ -8,7 +8,9 @@
 
 当前源码为 `1.18.0+61`，界面使用简体中文，无需订阅。公开版包含可选的 AI 助手，不含好友聊天、聊天服务器或聊天推送。同步服务、七牛云和 AI 模型按需配置，第三方服务可能收费。
 
-> [GitHub 已发布版 v1.16.0](https://github.com/jonasen1988/mixiang-open-source/releases/tag/v1.16.0) 仍采用 MIT 许可。要使用 Android、四端同步或手动输入恢复密钥，请从当前源码[自行构建](#本机运行)或使用[云编译](#github-actions-云编译)。
+**[下载安卓安装包 APK](https://github.com/jonasen1988/mixiang-open-source/releases/download/v1.18.0/Mixiang-Android.apk)** · [四端下载](https://github.com/jonasen1988/mixiang-open-source/releases/tag/v1.18.0) · [SHA-256 校验值](https://github.com/jonasen1988/mixiang-open-source/releases/download/v1.18.0/SHA256SUMS.txt)
+
+> 安卓包使用临时签名。如果无法覆盖安装，请先在旧版导出加密备份，确认可以恢复后再考虑卸载。卸载会删除本机数据。
 
 ## 功能概览
 
