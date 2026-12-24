@@ -47,6 +47,8 @@ jobs:
           gh api "$path/zip" > dist/Mixiang-Android.apk
           echo "${digest#sha256:}  dist/Mixiang-Android.apk" | sha256sum --check
       - run: bash scripts/android_emulator.sh
+        env:
+          MIXIANG_ANDROID_PRIVACY_SMOKE: '1'
 
   build:
     if: inputs.android_artifact == ''

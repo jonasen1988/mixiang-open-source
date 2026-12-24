@@ -1,12 +1,16 @@
 """Check an installed release APK on a fresh, unlocked Android test emulator.
 
 Run python3 scripts/android_smoke.py [--serial emulator-5554] with adb on PATH.
-The check never installs or clears an app, types credentials, or contacts a Worker.
+The default check never installs or clears an app, types credentials, or contacts
+a Worker. MIXIANG_ANDROID_PRIVACY_SMOKE=1 additionally tests the Android profile
+owner policy on the single-use, GitHub-hosted emulator created by android_emulator.sh.
+It uses synthetic local passwords and a disposable, code-free test package.
 """
 
 import argparse
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -14,6 +18,7 @@ import xml.etree.ElementTree as ET
 
 
 PACKAGE = 'org.example.mixiang'
+FIXTURE = PACKAGE + '.fixture'
 EMULATOR = re.compile(r'emulator-[0-9]+')
 
 
@@ -116,10 +121,119 @@ def smoke(serial):
     raise RuntimeError(f'Timed out waiting for {stage}.')
 
 
+def test_profile(serial):
+    """Use Android's test profile owner command only on our newly-created CI AVD."""
+    run_id = os.environ.get('GITHUB_RUN_ID', '')
+    attempt = os.environ.get('GITHUB_RUN_ATTEMPT', '')
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'Linux'
+            or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'
+            or not run_id.isdigit() or not attempt.isdigit() or serial != 'emulator-5554'
+            or adb('-s', serial, 'emu', 'avd', 'name').splitlines()[:1]
+            != [f'mixiang-ci-{run_id}-{attempt}']):
+        raise RuntimeError('The privacy check requires a fresh GitHub-hosted CI emulator.')
+
+    def shell(*args):
+        return adb('-s', serial, 'shell', *args)
+
+    manifest = shell('dumpsys', 'package', PACKAGE)
+    for component in ('.MixiangAutofillService', '.PrivacyAdmin', '.ExpiryWidget'):
+        if component not in manifest:
+            raise RuntimeError(f'APK component missing: {component}.')
+    print('Autofill, privacy administrator, and widget registered.', flush=True)
+
+    def check_fixture(hidden):
+        info = shell('dumpsys', 'package', FIXTURE)
+        expected = 'true' if hidden else 'false'
+        if not re.search(rf'User 0:.*\binstalled=true\b.*\bhidden={expected}\b', info):
+            raise RuntimeError(f'Fixture did not reach hidden={expected}.')
+
+    check_fixture(False)
+    if shell('am', 'get-current-user').strip() != '0':
+        raise RuntimeError('Expected the initial user of the disposable emulator.')
+    result = shell('dpm', 'set-profile-owner', '--user', '0', PACKAGE + '/.PrivacyAdmin')
+    if 'Success' not in result:
+        raise RuntimeError('The test emulator refused profile owner provisioning.')
+    print('Test profile owner ready.', flush=True)
+
+    def tap(box):
+        left, top, right, bottom = box
+        shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
+        time.sleep(0.4)
+
+    def locate(stage, *, label='', field=None, scroll=0, click=False):
+        for _ in range(6):
+            nodes = app_nodes(serial)
+            if field is not None:
+                fields = [bounds(node) for node in nodes
+                          if node.get('class') == 'android.widget.EditText' and bounds(node)]
+                if len(fields) > field:
+                    return fields[field]
+            else:
+                for node in nodes:
+                    text = (node.get('text') or node.get('content-desc') or '').strip()
+                    match = label == text or (label in text and (
+                        not click or node.get('clickable') == 'true'))
+                    if match and node.get('enabled') != 'false' and bounds(node):
+                        if click:
+                            tap(bounds(node))
+                        return bounds(node)
+            if scroll and nodes and (screen := bounds(nodes[0])):
+                x, y, right, bottom = screen
+                center = str((x + right) // 2)
+                offset = (bottom - y) // 4
+                shell('input', 'swipe', center, str(bottom - offset), center,
+                      str(y + offset), '350')
+                scroll -= 1
+            time.sleep(0.5)
+        raise RuntimeError(f'Android privacy check failed at {stage}.')
+
+    def enter(index, value):
+        tap(locate('local input field', field=index))
+        shell('input', 'text', value)
+        time.sleep(0.5)
+        if value != '/privacy' and 'mInputShown=true' in shell('dumpsys', 'input_method'):
+            shell('input', 'keyevent', 'KEYCODE_BACK')
+
+    def password_pair():
+        password = secrets.token_hex(12)
+        enter(0, password)
+        enter(1, password)
+
+    locate('dismiss Worker prompt', label='取消', click=True)
+    password_pair()
+    locate('create local vault', label='创建保险箱', click=True, scroll=2)
+    locate('finish local setup', label='我已保存，打开保险箱', click=True, scroll=2)
+    enter(0, '/privacy')
+    locate('private menu password setup', label='设置开启密码')
+    password_pair()
+    locate('save menu password', label='保存', click=True)
+    time.sleep(5)  # Let the confirmation snackbar clear the navigation bar.
+    locate('settings tab', label='设置', click=True)
+    locate('local privacy entry', label='应用隐藏', scroll=5, click=True)
+    print('Local vault setup and /privacy menu passed.', flush=True)
+    locate('enable privacy', label='启用应用隐藏', click=True)
+    locate('empty initial selection', label='已选择 0 个应用')
+    locate('application picker', label='选择应用', click=True)
+    locate('select test fixture', label=FIXTURE, scroll=2, click=True)
+    locate('save fixture selection', label='保存', click=True)
+    locate('single fixture selection', label='已选择 1 个应用')
+    locate('hide fixture', label='隐藏所选应用', click=True)
+    try:
+        locate('restore available', label='恢复显示')
+        check_fixture(True)
+    finally:
+        locate('restore fixture', label='恢复显示', click=True)
+    check_fixture(False)
+    print('Disposable fixture hidden and restored through Android policy.', flush=True)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL'))
     try:
-        smoke(select_emulator(parser.parse_args().serial))
+        device = select_emulator(parser.parse_args().serial)
+        smoke(device)
+        if os.environ.get('MIXIANG_ANDROID_PRIVACY_SMOKE') == '1':
+            test_profile(device)
     except RuntimeError as error:
         sys.exit(str(error))
