@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
     paths-ignore:
       - '**/*.md'
       - 'docs/**'
@@ -13,7 +14,7 @@ permissions:
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   build:
@@ -95,3 +96,65 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: 发布 GitHub Release
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: 核对版本、校验三个安装包并发布
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          repo="repos/$GITHUB_REPOSITORY"
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::发布标签必须采用 vX.Y.Z 格式。"
+            exit 1
+          fi
+          version=$(gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/pubspec.yaml?ref=$GITHUB_SHA" |
+            sed -nE 's/^version:[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9]+)?[[:space:]]*$/v\1/p')
+          if [[ "$version" != "$tag" ]]; then
+            echo "::error::标签 $tag 与 pubspec.yaml 中的版本 $version 不匹配。"
+            exit 1
+          fi
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::已存在 $tag 的发布或草稿，请先检查已有内容。"
+            exit 1
+          fi
+
+          # Download the original files, preserving ZIP/IPA bytes and executable bits.
+          files=(Mixiang-Windows-x64.zip Mixiang-macOS.zip Mixiang-iOS-unsigned.ipa)
+          gh api "$repo/actions/runs/$GITHUB_RUN_ID/artifacts" > artifacts.json
+          for file in "${files[@]}"; do
+            artifact=$(jq -ce --arg name "$file" '
+              [.artifacts[] | select(.name == $name and .expired == false)]
+              | if length == 1 then .[0] else error("Missing or duplicate artifact: " + $name) end
+            ' artifacts.json)
+            id=$(jq -er '.id' <<< "$artifact")
+            digest=$(jq -er '.digest' <<< "$artifact")
+            if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::$file 缺少有效的 SHA-256 摘要。"
+              exit 1
+            fi
+            gh api "$repo/actions/artifacts/$id/zip" > "$file"
+            printf '%s  %s\n' "${digest#sha256:}" "$file" >> SHA256SUMS.txt
+          done
+          sha256sum --check --strict SHA256SUMS.txt
+          if [[ "$(gh api "$repo/commits/refs/tags/$tag" --jq .sha)" != "$GITHUB_SHA" ]]; then
+            echo "::error::标签 $tag 已不再指向此次编译的提交。"
+            exit 1
+          fi
+
+          # gh creates a draft and publishes it only after all assets are uploaded.
+          gh release create "$tag" "${files[@]}" SHA256SUMS.txt --verify-tag \
+            --title "秘箱开源版 $tag" --generate-notes \
+            --notes 'Windows x64 请完整解压后运行 Mixiang.exe。macOS 使用临时签名，未经 Apple 公证。iOS IPA 未签名，需为主程序和两个扩展配置签名与相应权限。'
