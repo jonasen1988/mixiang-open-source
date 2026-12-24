@@ -1,0 +1,97 @@
+name: 云编译
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: Tests
+            runner: ubuntu-24.04
+          - target: Windows
+            runner: windows-2022
+          - target: macOS
+            runner: macos-26
+          - target: iOS
+            runner: macos-26
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: '3.47.4'
+      - run: flutter pub get --enforce-lockfile
+
+      - name: 静态分析与回归测试
+        if: matrix.target == 'Tests'
+        run: |
+          dart analyze lib test integration_test
+          flutter test --no-pub --concurrency=4 --reporter expanded
+
+      - name: 编译 Windows x64
+        if: matrix.target == 'Windows'
+        run: flutter build windows --release --no-pub
+      - name: 检查并打包 Windows 程序和运行库
+        if: matrix.target == 'Windows'
+        shell: pwsh
+        run: |
+          $release = 'build/windows/x64/runner/Release'
+          foreach ($item in 'Mixiang.exe', 'flutter_windows.dll', 'data/app.so', 'data/icudtl.dat', 'data/flutter_assets') {
+            if (!(Test-Path "$release/$item")) { throw "Missing $item" }
+          }
+          New-Item -ItemType Directory -Path dist
+          Copy-Item LICENSE "$release/LICENSE"
+          [System.IO.Compression.ZipFile]::CreateFromDirectory("$PWD/$release", "$PWD/dist/Mixiang-Windows-x64.zip")
+
+      - name: 编译并打包 macOS 应用
+        if: matrix.target == 'macOS'
+        run: |
+          flutter build macos --release --no-pub
+          app='build/macos/Build/Products/Release/秘箱.app'
+          codesign --verify --deep --strict "$app"
+          mkdir -p dist build/package
+          ditto "$app" 'build/package/秘箱.app'
+          cp LICENSE build/package/
+          ditto -c -k build/package dist/Mixiang-macOS.zip
+
+      - name: 编译 iOS 主程序和扩展并打包未签名 IPA
+        if: matrix.target == 'iOS'
+        run: |
+          flutter build ios --release --no-codesign --no-pub
+          app='build/ios/iphoneos/秘箱.app'
+          test -f "$app/PlugIns/CredentialProvider.appex/CredentialProvider"
+          test -f "$app/PlugIns/ExpiryWidget.appex/ExpiryWidget"
+          mkdir -p dist build/Payload
+          ditto "$app" 'build/Payload/秘箱.app'
+          cp LICENSE 'build/Payload/秘箱.app/LICENSE'
+          ditto -c -k --keepParent build/Payload dist/Mixiang-iOS-unsigned.ipa
+
+      - name: 上传编译产物
+        if: matrix.target != 'Tests'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/*
+          archive: false
+          if-no-files-found: error
+          retention-days: 14

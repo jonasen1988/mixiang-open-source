@@ -27,6 +27,20 @@ flutter run -d macos
 
 本机开发不需要部署服务器。使用 iCloud、iOS 扩展或 Family Controls 时，请先[配置 Apple 签名](docs/开发文档.md#apple-签名和构建)。[Windows 构建说明](#windows-x64)见下文。
 
+### GitHub Actions 云编译
+
+Fork 后，在自己的仓库打开 **Actions → 云编译 → Run workflow**，选择 `main` 并运行。若 GitHub 提示工作流尚未启用，先在 Actions 页面启用。向 `main` 推送代码也会自动编译。只改 Markdown 或 `docs/` 下的文件时会跳过自动编译。
+
+登录 GitHub，打开这次运行的摘要，在 **Artifacts** 下载对应文件。三个平台独立编译，另有一项静态分析和 Flutter 测试。产物保留 14 天。
+
+| 文件 | 使用方式 |
+| --- | --- |
+| `Mixiang-Windows-x64.zip` | 解压整个目录，运行 `Mixiang.exe`，保留同目录的 DLL 和 `data`。 |
+| `Mixiang-macOS.zip` | 解压得到「秘箱.app」。供本机测试，使用临时签名，未经 Apple 公证。 |
+| `Mixiang-iOS-unsigned.ipa` | 包含主程序、自动填充和小组件扩展。需为三个目标配置签名及对应权限后才能安装到真机。 |
+
+[云编译工作流](.github/workflows/build.yml) 不需要个人密钥或签名证书。测试 iCloud 等依赖 Apple 授权的功能时，请按[开发指南](docs/开发文档.md#apple-签名和构建)用自己的团队和应用标识构建。
+
 ### 从已有版本迁移
 
 开源版默认使用独立的应用标识、iCloud 容器和 Windows 数据目录，首次启动不会自动打开旧版数据。迁移前先用原版制作一份可恢复的加密备份，保留原安装和主密码或恢复密钥。Windows 可从欢迎页打开已有的 `.vbackup`。Apple 端可使用同一七牛空间恢复，或在具有原容器授权的自签版本中打开已有的 iCloud 保险箱。不同签名团队不会自动共享原应用容器。
