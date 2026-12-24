@@ -9,23 +9,34 @@ if [[ ! -w /dev/kvm ]]; then
   sudo chown "$(id -un)" /dev/kvm
 fi
 sdkmanager --install emulator "$image" >/dev/null
+export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | avdmanager create avd --name mixiang-ci --package "$image" --device pixel_6
+emulator -list-avds
+emulator -accel-check
+adb start-server
+log="$RUNNER_TEMP/emulator.log"
 emulator -avd mixiang-ci -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot \
-  -gpu swiftshader_indirect -camera-back none -camera-front none >"$RUNNER_TEMP/emulator.log" 2>&1 &
+  -gpu swiftshader -camera-back none -camera-front none >"$log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+function stopTestEmulator() {
+  if [[ "$?" -ne 0 ]]; then
+    adb devices
+    tail -50 "$log"
+  fi
+  kill "$pid" 2>/dev/null || true
+}
+trap stopTestEmulator EXIT
 export ANDROID_SERIAL=emulator-5554
-timeout 120 adb wait-for-device
 for _ in {1..120}; do
-  if [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
+  if ! kill -0 "$pid" 2>/dev/null; then break; fi
+  if [[ "$(timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
     adb shell input keyevent KEYCODE_WAKEUP
     adb shell wm dismiss-keyguard
     adb install dist/Mixiang-Android.apk
     python3 scripts/android_smoke.py --serial "$ANDROID_SERIAL"
     exit 0
   fi
-  kill -0 "$pid" || break
   sleep 2
 done
-tail -25 "$RUNNER_TEMP/emulator.log"
 exit 1

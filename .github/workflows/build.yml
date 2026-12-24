@@ -2,6 +2,11 @@ name: 云编译
 
 on:
   workflow_dispatch:
+    inputs:
+      android_artifact:
+        description: '仅复测已有 APK 时填入本仓库的 Android 产物 ID。留空将编译四端。'
+        required: false
+        type: string
   push:
     branches: [main]
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
@@ -13,11 +18,38 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.ref }}-${{ inputs.android_artifact }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  android-check:
+    if: inputs.android_artifact != ''
+    name: 复测已构建的 Android APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 下载并验证本仓库的 Android 产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.android_artifact }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
+          path="repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID"
+          digest=$(gh api "$path" --jq 'select(.name=="Mixiang-Android.apk" and .expired==false) | .digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p dist
+          gh api "$path/zip" > dist/Mixiang-Android.apk
+          echo "${digest#sha256:}  dist/Mixiang-Android.apk" | sha256sum --check
+      - run: bash scripts/android_emulator.sh
+
   build:
+    if: inputs.android_artifact == ''
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
