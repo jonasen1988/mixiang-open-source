@@ -1,0 +1,22 @@
+name: keyfolio
+description: 秘箱开源版，支持 iPhone、Mac 与 Windows 的个人账户密码保险库。
+publish_to: none
+version: 1.16.0+59
+environment:
+  sdk: '>=3.10.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  cryptography: ^2.7.0
+  crypto: ^3.0.7
+  lpinyin: 2.0.3
+dev_dependencies:
+  integration_test:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true

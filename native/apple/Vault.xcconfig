@@ -1,0 +1,15 @@
+// Both applications share this private CloudKit and iCloud Drive container.
+VAULT_BUNDLE_ID = org.example.mixiang
+VAULT_ICLOUD_CONTAINER = iCloud.$(VAULT_BUNDLE_ID)
+VAULT_ICLOUD_ENVIRONMENT = Development
+
+// Xcode expands ordinary plist values, but dictionary keys need preprocessing.
+INFOPLIST_PREPROCESS = YES
+INFOPLIST_PREPROCESSOR_DEFINITIONS = $(inherited) VAULT_DOCUMENTS_CONTAINER_KEY=$(VAULT_ICLOUD_CONTAINER)
+
+// macOS defaults to ad-hoc signing. A developer-signed build uses the Cloud
+// entitlement variants when VAULT_ENTITLEMENTS_PREFIX is set to Cloud.
+VAULT_ENTITLEMENTS_PREFIX =
+VAULT_IOS_ENTITLEMENTS = Runner/Runner.entitlements
+VAULT_MACOS_ENTITLEMENTS = Runner/$(VAULT_ENTITLEMENTS_PREFIX)Release.entitlements
+#include? "Signing.open-source.local.xcconfig"

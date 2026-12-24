@@ -1,0 +1,7 @@
+// Copy this file to Signing.open-source.local.xcconfig and replace both values.
+DEVELOPMENT_TEAM = YOUR_TEAM_ID
+VAULT_BUNDLE_ID = com.example.myvault
+
+// Enable this pair for macOS iCloud builds with a development profile.
+// VAULT_ENTITLEMENTS_PREFIX = Cloud
+// CODE_SIGN_IDENTITY[sdk=macosx*] = Apple Development

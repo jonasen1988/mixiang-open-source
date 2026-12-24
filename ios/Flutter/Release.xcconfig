@@ -1,0 +1,2 @@
+#include "Generated.xcconfig"
+#include "../../native/apple/Vault.xcconfig"
