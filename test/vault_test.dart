@@ -1662,6 +1662,80 @@ void main() {
     expect(phone.accounts.single.password, 'unrelated password');
   });
 
+  test('自备恢复密钥经过格式校验，空值或无效密钥不会创建保险箱', () async {
+    final code = base64Url.encode(List.generate(32, (i) => i)).substring(0, 43);
+    for (final input in [
+      '',
+      '   ',
+      code.substring(1),
+      '${code}AA',
+      '${code.substring(0, 42)}B', // Non-canonical trailing bits.
+      '${code.substring(0, 42)}+',
+      '${code.substring(0, 42)}字',
+      'A' * 43,
+      base64Url.encode(List.filled(32, 7)),
+    ]) {
+      await expectLater(
+        phone.setup(password, recoveryCode: input),
+        throwsA(isA<VaultException>()),
+      );
+    }
+    await expectLater(
+      phone.setup(code, recoveryCode: code),
+      throwsA(isA<VaultException>()),
+    );
+    expect(phone.hasVault, isFalse);
+    expect(phone.unlocked, isFalse);
+    expect(
+      await File('${directory.path}/phone/vault-v1.json').exists(),
+      isFalse,
+    );
+    final generated = await phone.setup(password);
+    expect(generated, matches(r'^[A-Za-z0-9_-]{43}$'));
+    expect(base64Url.decode(base64Url.normalize(generated)), hasLength(32));
+    expect(generated, isNot(await mac.setup(password)));
+  });
+
+  test('手动输入系统生成的 43 位密钥仍会创建独立保险箱', () async {
+    final code = await phone.setup(password);
+    await phone.savePlatform(examplePlatform);
+    expect(await mac.setup(password, recoveryCode: code), code);
+    expect(mac.navigationVaultId, isNot(phone.navigationVaultId));
+    expect(mac.platforms, isEmpty);
+    mac.lock();
+    await mac.recover(code, 'reset');
+    expect(mac.unlocked, isTrue);
+  });
+
+  test('手动恢复密钥与系统生成的密钥格式兼容，可在另一台设备上恢复备份', () async {
+    final padded = base64Url.encode(List.generate(32, (i) => 255 - i));
+    final code = padded.substring(0, 43);
+    expect(await phone.setup(password, recoveryCode: '  $padded\n'), code);
+    await phone.savePlatform(examplePlatform);
+    await phone.saveAccount(account(VaultAccount.newId(), 'preserved'));
+    await phone.createBackup();
+    final backup = (await phone.listBackups()).single.id;
+    final disk = File('${directory.path}/phone/vault-v1.json');
+    expect(await disk.readAsString(), isNot(contains(code)));
+    expect(cloud.backups[backup], isNot(contains(code)));
+    phone.lock();
+    final wrong = base64Url.encode(List.generate(32, (i) => i));
+    await expectLater(
+      phone.recover(wrong, 'reset'),
+      throwsA(isA<VaultException>()),
+    );
+    expect(phone.unlocked, isFalse);
+    await phone.recover(code, 'new-master');
+    phone.lock();
+    await phone.unlock('new-master');
+    expect(phone.accounts.single.password, 'preserved');
+    await mac.bootstrapFromBackup(backup);
+    await mac.recover(code, 'another-master');
+    expect(mac.accounts.single.password, 'preserved');
+    mac.lock();
+    await mac.unlock('another-master');
+  });
+
   test('one-character master password rotation syncs, preserves recovery and historical backups', () async {
     await expectLater(phone.setup(''), throwsA(isA<VaultException>()));
     final recovery = await phone.setup('1');

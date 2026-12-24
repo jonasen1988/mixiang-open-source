@@ -43,6 +43,8 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
   final password = TextEditingController();
   final confirm = TextEditingController();
   final recovery = TextEditingController();
+  final confirmRecovery = TextEditingController();
+  bool manualRecovery = false;
   Timer? idle;
   bool _autoLockPreference = true;
   bool _wasPasswordless = false;
@@ -87,6 +89,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     password.clear();
     confirm.clear();
     recovery.clear();
+    confirmRecovery.clear();
     rejected.clear();
     useSyncedPassword = false;
     obscure = true;
@@ -164,7 +167,10 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
         setState(() => cloudVaultFound = false);
       }
       if (mounted && !vault.hasVault && status.total > 0 && !cloudVaultFound) {
-        setState(() => cloudVaultFound = true);
+        setState(() {
+          _clearCredentials();
+          cloudVaultFound = true;
+        });
       }
     } on VaultException {
       // A user can still create a local vault while iCloud is unavailable.
@@ -530,6 +536,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     password.dispose();
     confirm.dispose();
     recovery.dispose();
+    confirmRecovery.dispose();
     super.dispose();
   }
 
@@ -544,11 +551,24 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
       if (recovering) {
         await vault.recover(recovery.text.trim(), password.text);
       } else {
-        if (await _checkForCloudVault()) {
-          if (mounted) await _openSynced();
+        final session = foregroundSession;
+        final found = await _checkForCloudVault();
+        if (!mounted || away || session != foregroundSession) return;
+        if (found) {
+          await _openSynced();
           return;
         }
-        recoveryToKeep = await vault.setup(password.text);
+        final supplied = manualRecovery ? recovery.text.trim() : null;
+        if (supplied != null) {
+          if (supplied.isEmpty) throw const FormatException('请输入恢复密钥。');
+          if (supplied != confirmRecovery.text.trim()) {
+            throw const FormatException('两次输入的恢复密钥不一致。');
+          }
+        }
+        recoveryToKeep = await vault.setup(
+          password.text,
+          recoveryCode: supplied,
+        );
       }
     } else {
       final switching = vault.hasStagedReplacement;
@@ -596,6 +616,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     final session = foregroundSession;
     bool current() => mounted && !away && session == foregroundSession;
     if (!current()) return;
+    if (!vault.hasVault && manualRecovery) _clearCredentials();
     importingBackup =
         location == BackupLocation.qiniu || location == BackupLocation.file;
     void progress(String status) {
@@ -653,6 +674,37 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     setState(() {
       _clearCredentials();
       recovering = !recovering;
+      error = null;
+    });
+  }
+
+  Widget _recoveryField(
+    TextEditingController controller,
+    String label, {
+    bool last = false,
+  }) => PasswordInputFocus(
+    child: TextField(
+      controller: controller,
+      enabled: !busy,
+      keyboardType: TextInputType.visiblePassword,
+      smartDashesType: SmartDashesType.disabled,
+      smartQuotesType: SmartQuotesType.disabled,
+      enableIMEPersonalizedLearning: false,
+      obscureText: true,
+      autocorrect: false,
+      enableSuggestions: false,
+      textInputAction: last ? TextInputAction.done : TextInputAction.next,
+      onSubmitted: last ? (_) => _submit() : null,
+      decoration: InputDecoration(labelText: label),
+    ),
+  );
+
+  void _chooseRecovery(bool manual) {
+    if (manualRecovery == manual) return;
+    setState(() {
+      manualRecovery = manual;
+      recovery.clear();
+      confirmRecovery.clear();
       error = null;
     });
   }
@@ -853,19 +905,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
           ),
           const SizedBox(height: 24),
           if (recovering) ...[
-            PasswordInputFocus(
-              child: TextField(
-                controller: recovery,
-                keyboardType: TextInputType.visiblePassword,
-                smartDashesType: SmartDashesType.disabled,
-                smartQuotesType: SmartQuotesType.disabled,
-                enableIMEPersonalizedLearning: false,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: const InputDecoration(labelText: '恢复密钥'),
-              ),
-            ),
+            _recoveryField(recovery, '恢复密钥'),
             const SizedBox(height: 12),
           ],
           field(
@@ -875,7 +915,34 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
           ),
           if (setup || recovering) ...[
             const SizedBox(height: 12),
-            field(confirm, '确认主密码', last: true),
+            field(confirm, '确认主密码', last: !setup || !manualRecovery),
+          ],
+          if (setup && !recovering) ...[
+            const SizedBox(height: 16),
+            const Text('恢复密钥', style: TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final manual in [false, true])
+                  ChoiceChip(
+                    label: Text(manual ? '手动输入' : '系统生成'),
+                    selected: manualRecovery == manual,
+                    onSelected: busy ? null : (_) => _chooseRecovery(manual),
+                  ),
+              ],
+            ),
+            if (manualRecovery) ...[
+              const SizedBox(height: 6),
+              const Text(
+                '请输入由安全随机工具生成的 43 位 Base64URL 密钥。请勿使用普通密码或重复使用其他保险箱的密钥。',
+                style: TextStyle(color: slate, height: 1.5),
+              ),
+              const SizedBox(height: 12),
+              _recoveryField(recovery, '输入恢复密钥'),
+              const SizedBox(height: 12),
+              _recoveryField(confirmRecovery, '确认恢复密钥', last: true),
+            ],
           ],
           if (error != null)
             Padding(

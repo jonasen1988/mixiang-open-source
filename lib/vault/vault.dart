@@ -456,34 +456,62 @@ class VaultController extends ChangeNotifier {
     );
   }
 
-  Future<String> setup(String password) => _run((generation) async {
-    _requireEmpty();
-    _validatePassword(password);
-    final key = _secret(_randomBytes(32));
-    final recovery = _randomBytes(32);
-    final recoveryKey = _secret(recovery);
-    final id = VaultAccount.newId();
-    final keys = <String, dynamic>{'id': id, 'format': 1};
+  // Import exactly the key material used by the existing recovery envelope.
+  // Only an absent input requests generation. Never replace a bad input silently.
+  Uint8List _setupRecoveryBytes(String? code, String password) {
+    if (code == null) return _randomBytes(32);
+    final text = code.trim();
+    const invalid = VaultException('请输入完整的 43 位 Base64URL 恢复密钥。');
+    if (!RegExp(r'^[A-Za-z0-9_-]{43}=?$').hasMatch(text)) throw invalid;
+    final Uint8List bytes;
     try {
-      keys['recovery'] = await _seal(
-        recoveryKey,
-        await key.extractBytes(),
-        '$id/recovery',
-      );
-      await _wrapPassword(keys, key, password);
-      _checkGeneration(generation);
-      await _store(_Disk(_Record(jsonEncode(keys)), {}));
-      _checkGeneration(generation);
-      _key = key;
-      _recoveryQiniu = null;
-      notifyListeners();
-      return base64Url.encode(recovery).replaceAll('=', '');
-    } finally {
-      recoveryKey.destroy();
-      recovery.fillRange(0, recovery.length, 0);
-      if (!identical(_key, key)) key.destroy();
+      bytes = base64Url.decode(base64Url.normalize(text));
+    } on FormatException {
+      throw invalid;
     }
-  });
+    final canonical = base64Url.encode(bytes).replaceAll('=', '');
+    if (bytes.length != 32 || canonical != text.substring(0, 43)) {
+      bytes.fillRange(0, bytes.length, 0);
+      throw invalid;
+    }
+    if (bytes.every((b) => b == bytes.first) ||
+        password == canonical ||
+        password == '$canonical=') {
+      bytes.fillRange(0, bytes.length, 0);
+      throw const VaultException('请使用独立生成的随机恢复密钥，不能使用重复字节或主密码。');
+    }
+    return bytes;
+  }
+
+  Future<String> setup(String password, {String? recoveryCode}) =>
+      _run((generation) async {
+        _requireEmpty();
+        _validatePassword(password);
+        final recovery = _setupRecoveryBytes(recoveryCode, password);
+        final key = _secret(_randomBytes(32));
+        final recoveryKey = _secret(recovery);
+        final id = VaultAccount.newId();
+        final keys = <String, dynamic>{'id': id, 'format': 1};
+        try {
+          keys['recovery'] = await _seal(
+            recoveryKey,
+            await key.extractBytes(),
+            '$id/recovery',
+          );
+          await _wrapPassword(keys, key, password);
+          _checkGeneration(generation);
+          await _store(_Disk(_Record(jsonEncode(keys)), {}));
+          _checkGeneration(generation);
+          _key = key;
+          _recoveryQiniu = null;
+          notifyListeners();
+          return base64Url.encode(recovery).replaceAll('=', '');
+        } finally {
+          recoveryKey.destroy();
+          recovery.fillRange(0, recovery.length, 0);
+          if (!identical(_key, key)) key.destroy();
+        }
+      });
 
   Future<SecretKey> _unwrapPassword(
     String password,
