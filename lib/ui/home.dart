@@ -51,8 +51,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
   final primaryLibrary = GlobalKey<VaultLibraryState>();
   final qiniuRoute = ForegroundPluginRoute();
   final aiRoute = ForegroundPluginRoute();
-  late final privacyMenu =
-      AppPrivacyMenu.included && defaultTargetPlatform == TargetPlatform.iOS
+  late final privacyMenu = AppPrivacyMenu.included && supportsMobileServices
       ? (AppPrivacyMenu()..addListener(_menuChanged))
       : null;
 
@@ -225,7 +224,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
   }
 
   Future<void> _remind(bool ask) async {
-    if (usesLocalBackup) return;
+    if (isWindowsDesktop) return;
     try {
       final status = await VaultReminders.reconcile(
         vault.accounts,

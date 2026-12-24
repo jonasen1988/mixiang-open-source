@@ -1,7 +1,7 @@
 name: keyfolio
 description: 秘箱开源版，支持 iPhone、Mac、Windows 与 Android 的个人账户密码保险库。
 publish_to: none
-version: 1.17.0+60
+version: 1.18.0+61
 environment:
   sdk: '>=3.10.0 <4.0.0'
 dependencies:

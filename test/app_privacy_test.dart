@@ -252,6 +252,68 @@ void main() {
     expect(calls, ['status', 'status']);
   });
 
+  testWidgets('Android 普通安装不会申请管理员权限，创建工作资料前先显示说明', (tester) async {
+    status = {...off, 'android': true, 'canProvision': true};
+    await open(tester);
+    expect(calls, ['status']);
+    expect(find.text('启用应用隐藏'), findsNothing);
+    expect(find.textContaining('屏幕使用时间'), findsNothing);
+    await tap(tester, '了解如何创建工作资料');
+    expect(find.textContaining('删除工作资料会清除'), findsOneWidget);
+    expect(calls, ['status']);
+    await tap(tester, '取消');
+    expect(calls, ['status']);
+    await tap(tester, '了解如何创建工作资料');
+    await tester.ensureVisible(find.text('前往系统创建工作资料'));
+    await tap(tester, '前往系统创建工作资料');
+    expect(calls, ['status', 'androidProvision']);
+    expect(find.text('选择应用'), findsNothing);
+  });
+
+  testWidgets('Android 委派授权后明确选择、隐藏和恢复应用，撤销授权后禁止继续', (tester) async {
+    status = {...on, 'android': true, 'role': 'delegate'};
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      switch (call.method) {
+        case 'androidApps':
+          return [
+            {'name': '示例应用', 'package': 'org.example.demo', 'selected': false},
+          ];
+        case 'androidSelect':
+          expect(call.arguments, ['org.example.demo']);
+          status['count'] = 1;
+        case 'hide':
+          status['hidden'] = true;
+        case 'show':
+          status['hidden'] = false;
+      }
+      return status;
+    });
+    await open(tester);
+    expect(find.textContaining('委派应用访问权限'), findsOneWidget);
+    expect(find.text('前往系统创建工作资料'), findsNothing);
+    await tap(tester, '选择应用');
+    expect(find.text('org.example.demo'), findsOneWidget);
+    await tap(tester, '示例应用');
+    await tap(tester, '保存');
+    expect(calls, ['status', 'androidApps', 'androidSelect']);
+    await tap(tester, '隐藏所选应用');
+    expect(find.textContaining('有 1 个应用待恢复'), findsOneWidget);
+    await tap(tester, '恢复显示');
+    expect(calls.last, 'show');
+    await tap(tester, '选择应用');
+    status = {...status, 'authorized': false, 'role': '', 'hidden': true};
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('org.example.demo'), findsNothing);
+    expect(find.text('隐藏所选应用'), findsNothing);
+    expect(find.textContaining('切勿清除秘箱数据'), findsOneWidget);
+    expect(calls.last, 'status');
+  });
+
   testWidgets('锁定撤掉插件页时也结束还在等待的原生选取', (tester) async {
     final picker = Completer<Map<String, Object>>();
     status = {...on};

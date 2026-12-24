@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 
 import '../ui/style.dart';
 
+part 'app_privacy_android.dart';
+
 typedef _PrivacyStatus = ({
   bool supported,
   bool enabled,
@@ -12,6 +14,9 @@ typedef _PrivacyStatus = ({
   bool hidden,
   int count,
   bool autoHide,
+  bool android,
+  bool canProvision,
+  String role,
 });
 
 class AppPrivacyPage extends StatefulWidget {
@@ -28,6 +33,8 @@ class _AppPrivacyPageState extends State<AppPrivacyPage>
   static const channel = MethodChannel('vault/app-privacy');
   _PrivacyStatus? state;
   String? pending, error;
+  List<_AndroidApp>? picker;
+  bool confirmProfile = false;
 
   @override
   void initState() {
@@ -71,6 +78,9 @@ class _AppPrivacyPageState extends State<AppPrivacyPage>
           hidden: hidden,
           count: count,
           autoHide: result['autoHide'] != false,
+          android: result['android'] == true,
+          canProvision: result['canProvision'] == true,
+          role: result['role'] as String? ?? '',
         ),
       _ => throw const FormatException('无法读取应用隐藏状态，请重试。'),
     };
@@ -83,8 +93,23 @@ class _AppPrivacyPageState extends State<AppPrivacyPage>
       error = null;
     });
     try {
+      if (method == 'androidApps') {
+        final apps = await _androidApps(channel);
+        if (mounted) setState(() => picker = apps);
+        return;
+      }
+      if (method == 'androidProvision') {
+        setState(() => confirmProfile = false);
+        await channel.invokeMethod<void>(method);
+        return;
+      }
       final result = await _request(method, arguments);
-      if (mounted) setState(() => state = result);
+      if (mounted) {
+        setState(() {
+          state = result;
+          if (method == 'androidSelect' || !result.authorized) picker = null;
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       _PrivacyStatus? current;
@@ -99,6 +124,7 @@ class _AppPrivacyPageState extends State<AppPrivacyPage>
       if (mounted) {
         setState(() {
           state = current;
+          picker = null;
           error = e is MissingPluginException
               ? '这个安装包无法使用应用隐藏。'
               : displayError(e);
@@ -113,6 +139,14 @@ class _AppPrivacyPageState extends State<AppPrivacyPage>
   Widget build(BuildContext context) {
     final value = state;
     final busy = pending != null;
+    if (picker case final apps?) {
+      return _PrivacyAppPicker(
+        apps: apps,
+        busy: busy,
+        cancel: () => setState(() => picker = null),
+        save: (selection) => _run('androidSelect', selection),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('应用隐藏')),
       body: SafeArea(
@@ -122,63 +156,73 @@ class _AppPrivacyPageState extends State<AppPrivacyPage>
             if (value != null && !value.supported)
               const ListTile(title: Text('此插件需要 iOS 16 或更高版本。')),
             if (value != null && value.supported) ...[
-              Card(
-                child: SwitchListTile(
-                  title: const Text('启用应用隐藏'),
-                  subtitle: Text(
-                    value.enabled
-                        ? '停用后会恢复显示，并清空本插件的选择。'
-                        : '首次启用时，需要授权使用这台 iPhone 的屏幕使用时间。',
-                  ),
-                  value: value.enabled,
-                  onChanged: busy
-                      ? null
-                      : (on) => _run(on ? 'enable' : 'disable'),
-                ),
-              ),
-              if (value.enabled && !value.authorized)
-                ListTile(
-                  title: const Text('需要屏幕使用时间授权'),
-                  trailing: TextButton(
-                    onPressed: busy ? null : () => _run('enable'),
-                    child: const Text('重新授权'),
-                  ),
-                ),
-              if (value.enabled && value.authorized) ...[
-                const SizedBox(height: 12),
+              if (value.android)
+                _AndroidPolicyControls(
+                  state: value,
+                  busy: busy,
+                  run: _run,
+                  confirmProfile: confirmProfile,
+                  confirm: (yes) => setState(() => confirmProfile = yes),
+                )
+              else ...[
                 Card(
-                  child: ListTile(
-                    leading: const Icon(Icons.apps),
-                    title: const Text('选择应用'),
+                  child: SwitchListTile(
+                    title: const Text('启用应用隐藏'),
                     subtitle: Text(
-                      value.hidden
-                          ? '正在隐藏 ${value.count} 个应用。更改选择并保存后生效。'
-                          : '已选择 ${value.count} 个应用',
+                      value.enabled
+                          ? '停用后会恢复显示，并清空本插件的选择。'
+                          : '首次启用时，需要授权使用这台 iPhone 的屏幕使用时间。',
                     ),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: busy ? null : () => _run('pick'),
+                    value: value.enabled,
+                    onChanged: busy
+                        ? null
+                        : (on) => _run(on ? 'enable' : 'disable'),
                   ),
                 ),
-              ],
-              if (value.enabled && (value.authorized || value.hidden)) ...[
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  icon: Icon(
-                    value.hidden
-                        ? Icons.visibility_outlined
-                        : Icons.visibility_off_outlined,
+                if (value.enabled && !value.authorized)
+                  ListTile(
+                    title: const Text('需要屏幕使用时间授权'),
+                    trailing: TextButton(
+                      onPressed: busy ? null : () => _run('enable'),
+                      child: const Text('重新授权'),
+                    ),
                   ),
-                  label: Text(value.hidden ? '恢复显示' : '隐藏所选应用'),
-                  onPressed: busy || (value.count == 0 && !value.hidden)
-                      ? null
-                      : () => _run(value.hidden ? 'show' : 'hide'),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  '隐藏后无法打开所选应用，回到这里点「恢复显示」即可。'
-                  '如果误选了秘箱，可在系统「设置 → 屏幕使用时间」中撤销秘箱的授权。',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
+                if (value.enabled && value.authorized) ...[
+                  const SizedBox(height: 12),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.apps),
+                      title: const Text('选择应用'),
+                      subtitle: Text(
+                        value.hidden
+                            ? '正在隐藏 ${value.count} 个应用。更改选择并保存后生效。'
+                            : '已选择 ${value.count} 个应用',
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: busy ? null : () => _run('pick'),
+                    ),
+                  ),
+                ],
+                if (value.enabled && (value.authorized || value.hidden)) ...[
+                  const SizedBox(height: 16),
+                  FilledButton.icon(
+                    icon: Icon(
+                      value.hidden
+                          ? Icons.visibility_outlined
+                          : Icons.visibility_off_outlined,
+                    ),
+                    label: Text(value.hidden ? '恢复显示' : '隐藏所选应用'),
+                    onPressed: busy || (value.count == 0 && !value.hidden)
+                        ? null
+                        : () => _run(value.hidden ? 'show' : 'hide'),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    '隐藏后无法打开所选应用，回到这里点「恢复显示」即可。'
+                    '如果误选了秘箱，可在系统「设置 → 屏幕使用时间」中撤销秘箱的授权。',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
               ],
               const SizedBox(height: 20),
               Card(

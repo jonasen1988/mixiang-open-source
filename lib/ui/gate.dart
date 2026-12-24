@@ -108,7 +108,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     expiryWidgetLink.start();
     WidgetsBinding.instance.addObserver(this);
     vault.addListener(_refresh);
-    if (defaultTargetPlatform == TargetPlatform.iOS) {
+    if (supportsMobileServices) {
       expiryWidget = ExpiryWidgetPublisher(vault);
     }
     GestureBinding.instance.pointerRouter.addGlobalRoute(_pointer);
@@ -348,7 +348,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     if (vault.unlocked) relockProtectedNotes(vault);
     final picking =
         isAndroidDevice &&
-        AndroidVaultServices.pickingBackup &&
+        (AndroidVaultServices.pickingBackup || isPickingAndroidQr) &&
         !authenticating;
     if (openingWorker || vault.pendingWorkerImport) {
       recovering = false;
@@ -560,7 +560,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed && !nativeInBackground) {
       resumeCount++;
       if (!away) expiryWidget?.refresh();
-      if (defaultTargetPlatform == TargetPlatform.iOS && vault.initialized) {
+      if (supportsMobileServices && vault.initialized) {
         // The iOS provider preference can change while Settings is in front.
         unawaited(vault.refreshAutoFill().catchError((Object _) {}));
       }
@@ -1084,14 +1084,15 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
               child: const Text('从历史备份恢复'),
             ),
             _qiniuRestoreButton(),
-          ] else if (setup)
+          ] else if (setup) ...[
             TextButton(
               onPressed: busy
                   ? null
                   : () => _run(() => _restoreFromBackup(BackupLocation.file)),
               child: const Text('从加密备份文件恢复'),
-            )
-          else ...[
+            ),
+            if (isAndroidDevice) _qiniuRestoreButton(),
+          ] else ...[
             if (!usesLocalBackup &&
                 !vault.workerEnabled &&
                 !recovering &&

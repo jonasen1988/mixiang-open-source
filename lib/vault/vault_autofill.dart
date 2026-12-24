@@ -1,6 +1,6 @@
 part of 'vault.dart';
 
-/// iOS can read this projection in the credential extension while Flutter is
+/// Native autofill providers can read this encrypted projection while Flutter is
 /// stopped. Only the selected login fields are encrypted into the projection.
 extension AutoFillVault on VaultController {
   Future<void> refreshAutoFill() => _run((_) async {

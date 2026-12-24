@@ -1,0 +1,9 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/deadline_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="#123E37" android:padding="16dp">
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:text="秘箱  ·  到期清单" android:textSize="16sp" android:textStyle="bold" android:textColor="#9DE1C7"/>
+    <TextView android:id="@+id/deadline_rows" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="8dp" android:lineSpacingExtra="3dp" android:textColor="#FFFFFF"
+        android:textSize="14sp" android:maxLines="4" android:ellipsize="end" android:text="打开并解锁秘箱以更新"/>
+</LinearLayout>

@@ -27,6 +27,7 @@ part 'vault_folder.dart';
 part 'vault_autofill.dart';
 part 'vault_windows.dart';
 part 'vault_android.dart';
+part 'vault_android_qiniu.dart';
 part 'vault_worker_http.dart';
 part 'vault_worker.dart';
 part 'vault_device_unlock.dart';
@@ -46,7 +47,7 @@ class VaultController extends ChangeNotifier {
                : const MethodChannel('vault/apple')),
        _autoFill =
            autoFillChannel ??
-           (channel == null && Platform.isIOS
+           (channel == null && (Platform.isIOS || Platform.isAndroid)
                ? const MethodChannel('vault/autofill')
                : null);
 
@@ -683,7 +684,7 @@ class VaultController extends ChangeNotifier {
   Future<void> recover(String recoveryCode, String newPassword) =>
       _run((generation) async {
         if (hasStagedReplacement) {
-          throw const VaultException('切换保险箱时，请输入 iCloud 保险箱的主密码验证。');
+          throw const VaultException('切换保险箱时，请输入云端保险箱的主密码验证。');
         }
         _validatePassword(newPassword);
         final disk = _disk.copy();
@@ -755,7 +756,7 @@ class VaultController extends ChangeNotifier {
     final disk = _disk.copy();
     if (enabled) {
       if (await _bridge.invokeMethod<bool>('biometricAvailable') != true) {
-        throw const VaultException('请先在系统设置中配置面容 ID 或触控 ID。');
+        throw const VaultException('请先在系统设置中配置可用的生物识别方式。');
       }
       _checkGeneration(generation);
       await _bridge.invokeMethod<void>('biometricSave', {

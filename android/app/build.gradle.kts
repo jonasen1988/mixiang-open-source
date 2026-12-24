@@ -46,6 +46,11 @@ android {
     }
 }
 
+dependencies {
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("com.google.zxing:core:3.5.3")
+}
+
 flutter {
     source = "../.."
 }

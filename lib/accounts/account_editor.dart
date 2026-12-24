@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../ui/platform_support.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +13,11 @@ import 'expiry_input.dart';
 import 'login_account_picker.dart';
 import 'reminders.dart';
 import 'totp.dart';
+
+// The system document picker temporarily covers the Flutter activity.
+// The camera preview instead stays inside our secure window.
+Object? _androidQrPicker;
+bool get isPickingAndroidQr => _androidQrPicker != null;
 
 /// Keeps only authenticated ciphertext across a lock. The live reader belongs
 /// to the visible editor and is detached when that editor is disposed.
@@ -163,6 +168,13 @@ class _AccountEditorState extends State<AccountEditor>
   @override
   void dispose() {
     if (identical(widget.resume?.read, _capture)) widget.resume?.read = null;
+    if (isAndroidDevice && _readingQr) {
+      unawaited(
+        accountChannel
+            .invokeMethod<void>('readQr', 'cancel')
+            .catchError((Object _) {}),
+      );
+    }
     _scroll.dispose();
     for (final controller in [
       _label,
@@ -218,13 +230,13 @@ class _AccountEditorState extends State<AccountEditor>
     }
   }
 
-  bool _bindTotp() {
+  bool _bindTotp([String? scanned]) {
     try {
       final login = _username.text.trim().isEmpty
           ? _label.text.trim()
           : _username.text.trim();
       final credential = TotpCredential.parse(
-        _totpInput.text,
+        scanned ?? _totpInput.text,
         label: login.isEmpty
             ? widget.platform.name
             : '${widget.platform.name}:$login',
@@ -237,27 +249,40 @@ class _AccountEditorState extends State<AccountEditor>
       });
       return true;
     } on FormatException catch (e) {
-      setState(() => _totpError = e.message);
+      setState(
+        () => _totpError = scanned == null ? e.message : '图片中没有有效的 TOTP 设置密钥。',
+      );
       return false;
     }
   }
 
   Future<void> _scan(String source) async {
-    if (_readingQr) return;
+    if (_readingQr || isPickingAndroidQr) return;
+    final generation = widget.vault?.sessionGeneration;
+    final picker = Object();
+    if (isAndroidDevice && source == 'file') _androidQrPicker = picker;
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _readingQr = true;
       _totpError = null;
     });
     try {
       final value = await accountChannel.invokeMethod<String>('readQr', source);
-      if (!mounted || value == null) return;
-      _totpInput.text = value;
-      _bindTotp();
+      if (!mounted ||
+          value == null ||
+          widget.vault?.unlocked == false ||
+          widget.vault?.sessionGeneration != generation) {
+        return;
+      }
+      // Parse scanned secrets directly. They must never pass through an IME
+      // client, even when the scanned credential is invalid.
+      _bindTotp(value);
     } on PlatformException catch (e) {
       if (mounted) setState(() => _totpError = e.message ?? '读取二维码失败');
     } on MissingPluginException {
       if (mounted) setState(() => _totpError = '当前设备无法读取二维码，请输入设置密钥');
     } finally {
+      if (identical(_androidQrPicker, picker)) _androidQrPicker = null;
       if (mounted) setState(() => _readingQr = false);
     }
   }
@@ -348,6 +373,7 @@ class _AccountEditorState extends State<AccountEditor>
           decoration: InputDecoration(
             labelText: '设置密钥或 otpauth 链接',
             errorText: _totpError,
+            errorMaxLines: 4,
           ),
           onSubmitted: (_) => _bindTotp(),
         ),
@@ -356,13 +382,13 @@ class _AccountEditorState extends State<AccountEditor>
       Wrap(
         spacing: 8,
         children: [
-          if (defaultTargetPlatform == TargetPlatform.iOS)
+          if (supportsMobileServices)
             TextButton.icon(
               onPressed: _readingQr ? null : () => _scan('camera'),
               icon: const Icon(Icons.camera_alt_outlined),
               label: const Text('拍摄二维码'),
             ),
-          if (!usesLocalBackup)
+          if (!isWindowsDesktop)
             TextButton.icon(
               onPressed: _readingQr ? null : () => _scan('file'),
               icon: const Icon(Icons.image_outlined),

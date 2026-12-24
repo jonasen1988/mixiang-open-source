@@ -28,7 +28,16 @@ class AndroidVaultServices extends MethodChannel {
       case 'passwordlessSave':
       case 'passwordlessRead':
       case 'passwordlessClear':
+      case 'biometricAvailable':
+      case 'biometricSave':
+      case 'biometricRead':
+      case 'biometricClear':
         return super.invokeMethod<T>(method, arguments);
+      case 'qiniuBackupList':
+      case 'qiniuBackupRead':
+      case 'qiniuBackupWrite':
+      case 'qiniuBackupPrune':
+        value = await _AndroidQiniu.invoke(method, arguments);
       case 'derivePasswordKey':
         final args = arguments as Map;
         final password = args['password'] as String;
@@ -48,9 +57,6 @@ class AndroidVaultServices extends MethodChannel {
           'discovering': false,
           'downloading': 0,
         };
-      case 'biometricAvailable':
-        value = false;
-      case 'biometricClear':
       case 'readAiPersonalKey':
       case 'documentChanges':
         return null;

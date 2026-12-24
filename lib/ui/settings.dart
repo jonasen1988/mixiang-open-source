@@ -1,6 +1,5 @@
 import 'vault_resume_location.dart';
 import 'l10n.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../plugins/app_privacy_menu.dart';
@@ -74,8 +73,10 @@ class _VaultSettingsState extends State<VaultSettings> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('开启系统自动填充'),
-        content: const Text(
-          '在 iPhone「设置」的密码自动填充选项中勾选「秘箱」。填写账户的网址后，你就能在对应网站或 App 登录时选择这个账户。',
+        content: Text(
+          isAndroidDevice
+              ? '请到 Android 系统设置中的「密码和自动填充」选择秘箱。使用时请核实请求应用和网站，再授权填写所选账户。'
+              : '在 iPhone「设置」的密码自动填充选项中勾选「秘箱」。填写账户的网址后，你就能在对应网站或 App 登录时选择这个账户。',
         ),
         actions: [
           TextButton(
@@ -417,11 +418,15 @@ class _VaultSettingsState extends State<VaultSettings> {
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       group('保险箱安全', [
-        if (defaultTargetPlatform == TargetPlatform.iOS) ...[
+        if (supportsMobileServices) ...[
           ListTile(
             leading: const Icon(Icons.key_outlined),
             title: const Text('系统自动填充'),
-            subtitle: const Text('用秘箱填写 Safari 和 App 的登录账户'),
+            subtitle: Text(
+              isAndroidDevice
+                  ? '在 Android 系统中选择秘箱，手动确认后填入登录账户'
+                  : '用秘箱填写 Safari 和 App 的登录账户',
+            ),
             trailing: const Icon(Icons.chevron_right),
             onTap: busy ? null : () => _run(_openAutoFill),
           ),
@@ -447,11 +452,13 @@ class _VaultSettingsState extends State<VaultSettings> {
           onChanged: busy ? null : _togglePasswordless,
         ),
         const Divider(height: 1),
-        if (!usesLocalBackup) ...[
+        if (!isWindowsDesktop) ...[
           SwitchListTile(
             secondary: const Icon(Icons.fingerprint),
             title: const Text('生物识别解锁'),
-            subtitle: const Text('在这台设备上使用面容 ID 或触控 ID'),
+            subtitle: Text(
+              isAndroidDevice ? '使用设备支持的强生物识别方式解锁' : '在这台设备上使用面容 ID 或触控 ID',
+            ),
             value: widget.vault.biometricEnabled,
             onChanged: busy || widget.vault.passwordlessEnabled
                 ? null
@@ -625,13 +632,15 @@ class _VaultSettingsState extends State<VaultSettings> {
             ListTile(
               leading: const Icon(Icons.visibility_off_outlined),
               title: const Text('应用隐藏'),
-              subtitle: const Text('选择要在这台 iPhone 上隐藏的应用'),
+              subtitle: Text(
+                isAndroidDevice ? '管理工作资料或已授权范围内的应用' : '选择要在这台 iPhone 上隐藏的应用',
+              ),
               trailing: const Icon(Icons.chevron_right),
               onTap: busy ? null : () => widget.privacyMenu?.open(context),
             ),
             const Divider(height: 1),
           ],
-          if (!usesLocalBackup) ...[
+          if (!isWindowsDesktop) ...[
             ListTile(
               leading: const Icon(Icons.cloud_upload_outlined),
               title: const Text('七牛云备份'),

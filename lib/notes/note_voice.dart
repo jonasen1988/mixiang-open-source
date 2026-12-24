@@ -190,6 +190,42 @@ class _VoicePanelState extends State<_VoicePanel>
     super.dispose();
   }
 
+  Future<void> _transcribe(VaultVoiceClip clip) async {
+    if (isAndroidDevice) {
+      final vault = widget.draft.vault;
+      final generation = vault.sessionGeneration;
+      final agreed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('在本机转为中文？'),
+          scrollable: true,
+          content: const Text(
+            '需要 Android 13 或更高版本及本机中文语音包。系统语音服务需要麦克风权限。'
+            '如果服务不支持录音输入，可能会打开麦克风，秘箱会拒绝使用该结果。'
+            '转写仅在本机进行。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('开始转写'),
+            ),
+          ],
+        ),
+      );
+      if (!mounted ||
+          agreed != true ||
+          !vault.unlocked ||
+          generation != vault.sessionGeneration) {
+        return;
+      }
+    }
+    _begin(_VoiceAction.transcribe, clip);
+  }
+
   Future<void> _remove(VaultVoiceClip clip) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -241,12 +277,12 @@ class _VoicePanelState extends State<_VoicePanel>
     final clips = note.voiceClips;
     final hasRoom =
         clips.length < VaultNote.maxVoiceClips && _available >= 64 * 1024;
-    if (usesLocalBackup) {
+    if (isWindowsDesktop) {
       if (clips.isEmpty) return const SizedBox.shrink();
       return Text(
         tr(
-          '已保存 ${clips.length} 段录音，可在 iPhone 或 Mac 播放。',
-          '${englishCount(clips.length, 'recording')} saved. Play on iPhone or Mac.',
+          '已保存 ${clips.length} 段录音，可在 iPhone、Mac 或 Android 播放。',
+          '${englishCount(clips.length, 'recording')} saved. Play on iPhone, Mac or Android.',
         ),
       );
     }
@@ -288,7 +324,7 @@ class _VoicePanelState extends State<_VoicePanel>
                   tooltip: tr('录音操作', 'Recording options'),
                   onSelected: (s) {
                     if (s == 'transcribe') {
-                      _begin(_VoiceAction.transcribe, clips[i]);
+                      unawaited(_transcribe(clips[i]));
                     }
                     if (s == 'remove') _remove(clips[i]);
                   },

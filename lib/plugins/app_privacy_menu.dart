@@ -167,7 +167,7 @@ class AppPrivacyMenu extends ChangeNotifier {
       builder: (_) => ChangePasswordDialog(
         label: '开启密码',
         setupHint: initial
-            ? '应用隐藏的开启密码仅保存在这台 iPhone 上。下次在「我的平台」搜索框输入这个密码，即可显示菜单。'
+            ? '应用隐藏的开启密码仅保存在本机。下次在「我的平台」搜索框输入这个密码，即可显示菜单。'
             : null,
         onSave: (current, next) async {
           if (next.trim().isEmpty) throw const FormatException('开启密码不能全为空格。');

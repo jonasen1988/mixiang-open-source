@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'platform_support.dart';
 import 'package:flutter/services.dart';
 
 /// Retains a widget tap until the unlocked home screen can handle it.
@@ -10,7 +11,7 @@ class ExpiryWidgetLink extends ValueNotifier<bool> {
   bool _listening = false;
 
   void start() {
-    if (defaultTargetPlatform != TargetPlatform.iOS) return;
+    if (!supportsMobileServices) return;
     _listening = true;
     channel.setMethodCallHandler((call) async {
       if (call.method == 'openRequested') await _take();

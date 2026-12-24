@@ -107,7 +107,7 @@ class ExpiryInput extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.only(top: 10),
           child: Text(
-            usesLocalBackup
+            isWindowsDesktop
                 ? '到期状态可在「到期清单」查看。'
                 : dateOnly
                 ? '有效至所选日期结束，次日上午 9 点提醒。'
@@ -117,7 +117,7 @@ class ExpiryInput extends StatelessWidget {
         ),
         TextButton(
           onPressed: () => onChanged(null, true),
-          child: Text(usesLocalBackup ? '移除到期日期' : '移除提醒'),
+          child: Text(isWindowsDesktop ? '移除到期日期' : '移除提醒'),
         ),
       ],
     );
