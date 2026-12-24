@@ -40,7 +40,14 @@ class _KeyfolioAppState extends State<KeyfolioApp> {
     // VaultGate. Cover the whole stack without throwing away its State.
     builder: (context, child) => ValueListenableBuilder<bool>(
       valueListenable: background,
-      child: Semantics(container: true, explicitChildNodes: true, child: child),
+      child: MediaQuery(
+        data: _dialogMetrics(context),
+        child: Semantics(
+          container: true,
+          explicitChildNodes: true,
+          child: child,
+        ),
+      ),
       builder: (_, hidden, content) => Offstage(
         offstage: hidden,
         child: ExcludeFocus(excluding: hidden, child: content!),
@@ -52,6 +59,16 @@ class _KeyfolioAppState extends State<KeyfolioApp> {
       closeTransientRoutes: routes.dismiss,
     ),
   );
+}
+
+// During an iOS keyboard dismissal, a spring frame can report a negative
+// inset. Dialog adds this to its padding. Keep the navigator mounted while
+// normalizing only that frame, preserving all positive keyboard insets.
+MediaQueryData _dialogMetrics(BuildContext context) {
+  final media = MediaQuery.of(context);
+  final insets = media.viewInsets;
+  if (insets.bottom >= 0) return media;
+  return media.copyWith(viewInsets: insets.copyWith(bottom: 0));
 }
 
 // Dismiss account details and dialogs without animating sensitive contents

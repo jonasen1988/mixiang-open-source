@@ -156,6 +156,33 @@ Future<void> _until(WidgetTester tester, bool Function() observed) async {
 void main() {
   final windows = TargetPlatformVariant.only(TargetPlatform.windows);
 
+  testWidgets('iOS 键盘收起时负的底部边距不影响同步对话框', (tester) async {
+    final vault = _WorkerVault(linked: true);
+    addTearDown(vault.dispose);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpWidget(KeyfolioApp(vault: vault));
+    await tester.pumpAndSettle();
+    await _tap(tester, _key('worker-open'));
+    expect(_key('worker-token'), findsOneWidget);
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: -48 * tester.view.devicePixelRatio,
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(_key('worker-token'), findsOneWidget);
+    tester.view.viewInsets = FakeViewPadding(
+      bottom: 72 * tester.view.devicePixelRatio,
+    );
+    await tester.pump();
+    expect(
+      MediaQuery.viewInsetsOf(tester.element(find.byType(Dialog))).bottom,
+      72,
+    );
+    tester.view.resetViewInsets();
+    await tester.pump();
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
   testWidgets('新设备测试连接并打开 Cloudflare 保险箱，返回后可重新选择', (tester) async {
     final vault = _WorkerVault();
     addTearDown(vault.dispose);
