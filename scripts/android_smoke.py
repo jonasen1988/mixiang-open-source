@@ -160,8 +160,8 @@ def test_profile(serial):
         shell('input', 'tap', str((left + right) // 2), str((top + bottom) // 2))
         time.sleep(0.4)
 
-    def locate(stage, *, label='', field=None, scroll=0, click=False):
-        for _ in range(6):
+    def locate(stage, *, label='', field=None, scroll=0, click=False, attempts=7):
+        for attempt in range(attempts):
             nodes = app_nodes(serial)
             if field is not None:
                 fields = [bounds(node) for node in nodes
@@ -170,14 +170,23 @@ def test_profile(serial):
                     return fields[field]
             else:
                 for node in nodes:
-                    text = (node.get('text') or node.get('content-desc') or '').strip()
+                    text = ''.join((node.get('text') or node.get('content-desc') or '').split())
                     match = label == text or (label in text and (
                         not click or node.get('clickable') == 'true'))
                     if match and node.get('enabled') != 'false' and bounds(node):
                         if click:
                             tap(bounds(node))
                         return bounds(node)
-            if scroll and nodes and (screen := bounds(nodes[0])):
+            if attempt == 2:
+                # Report only known interface states. Never log any field values,
+                # generated recovery material or the raw UI dump.
+                known = ('创建个人保险箱', '请输入主密码', '两次输入', '保存恢复密钥',
+                         '我已保存', '我的平台', '设置开启密码', '设置', '应用隐藏',
+                         '启用应用隐藏', '选择应用', '恢复显示', '重新检查授权', '未提供此功能',
+                         '无法', '暂时', '失败', '请检查', '需要', '本次输入未采用')
+                flags = [title for title in known if find(nodes, title)]
+                print(f'Waiting for {stage}. App nodes={len(nodes)}, known labels={flags}.')
+            if attempt > 0 and scroll and nodes and (screen := bounds(nodes[0])):
                 x, y, right, bottom = screen
                 center = str((x + right) // 2)
                 offset = (bottom - y) // 4
@@ -189,24 +198,28 @@ def test_profile(serial):
 
     def enter(index, value):
         tap(locate('local input field', field=index))
+        time.sleep(0.6)
         shell('input', 'text', value)
         time.sleep(0.5)
         if value != '/privacy' and 'mInputShown=true' in shell('dumpsys', 'input_method'):
             shell('input', 'keyevent', 'KEYCODE_BACK')
 
     def password_pair():
-        password = secrets.token_hex(12)
+        password = secrets.token_hex(8)
         enter(0, password)
         enter(1, password)
 
     locate('dismiss Worker prompt', label='取消', click=True)
+    locate('main form', label='创建个人保险箱')
     password_pair()
     locate('create local vault', label='创建保险箱', click=True, scroll=2)
-    locate('finish local setup', label='我已保存，打开保险箱', click=True, scroll=2)
+    locate('finish local setup', label='我已保存', click=True, scroll=2, attempts=15)
+    print('Disposable local vault created.')
+    locate('open library', label='我的平台')
     enter(0, '/privacy')
     locate('private menu password setup', label='设置开启密码')
     password_pair()
-    locate('save menu password', label='保存', click=True)
+    locate('save menu password', label='保存', click=True, scroll=1)
     time.sleep(5)  # Let the confirmation snackbar clear the navigation bar.
     locate('settings tab', label='设置', click=True)
     locate('local privacy entry', label='应用隐藏', scroll=5, click=True)

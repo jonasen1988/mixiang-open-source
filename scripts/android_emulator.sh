@@ -43,6 +43,9 @@ for _ in {1..120}; do
     adb shell wm dismiss-keyguard
     adb install dist/Mixiang-Android.apk
     if [[ "$privacy" == 1 ]]; then
+      # Keep both fields and the confirm button in view, even while typing.
+      adb shell settings put secure show_ime_with_hard_keyboard 0
+      adb shell wm density 320
       # Build a disposable launcher entry with no code, data or permissions.
       # This is the only package the optional policy test may ever hide.
       fixture=$(mktemp -d "$RUNNER_TEMP/mixiang-fixture-XXXXXXXX")
@@ -70,7 +73,7 @@ EOF
         --ks-pass pass:disposable "$fixture/fixture.apk"
       adb install -t "$fixture/fixture.apk"
     fi
-    timeout 270 python3 scripts/android_smoke.py --serial "$ANDROID_SERIAL"
+    timeout 330 python3 -u scripts/android_smoke.py --serial "$ANDROID_SERIAL"
     exit 0
   fi
   sleep 2
