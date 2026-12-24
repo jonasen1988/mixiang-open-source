@@ -142,10 +142,13 @@ def test_profile(serial):
     print('Autofill, privacy administrator, and widget registered.', flush=True)
 
     def check_fixture(hidden):
-        info = shell('dumpsys', 'package', FIXTURE)
         expected = 'true' if hidden else 'false'
-        if not re.search(rf'User 0:.*\binstalled=true\b.*\bhidden={expected}\b', info):
-            raise RuntimeError(f'Fixture did not reach hidden={expected}.')
+        for _ in range(12):
+            info = shell('dumpsys', 'package', FIXTURE)
+            if re.search(rf'User 0:.*\binstalled=true\b.*\bhidden={expected}\b', info):
+                return
+            time.sleep(0.5)
+        raise RuntimeError(f'Fixture did not reach hidden={expected}.')
 
     check_fixture(False)
     if shell('am', 'get-current-user').strip() != '0':
@@ -161,6 +164,7 @@ def test_profile(serial):
         time.sleep(0.4)
 
     def locate(stage, *, label='', field=None, scroll=0, click=False, attempts=7):
+        label = ''.join(label.split())
         for attempt in range(attempts):
             nodes = app_nodes(serial)
             if field is not None:
@@ -232,10 +236,10 @@ def test_profile(serial):
     locate('single fixture selection', label='已选择 1 个应用')
     locate('hide fixture', label='隐藏所选应用', click=True)
     try:
-        locate('restore available', label='恢复显示')
         check_fixture(True)
+        print('Android reports the test fixture is hidden.')
     finally:
-        locate('restore fixture', label='恢复显示', click=True)
+        locate('restore fixture', label='恢复显示', scroll=2, click=True)
     check_fixture(False)
     print('Disposable fixture hidden and restored through Android policy.', flush=True)
 
