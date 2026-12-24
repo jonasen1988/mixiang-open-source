@@ -17,6 +17,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,22 @@ def output(*args):
 def run(*args):
     print("→", *args, flush=True)
     subprocess.run(args, cwd=ROOT, check=True)
+
+
+def verify_installer_permissions(bom):
+    # Check the installer manifest. The permissions after extraction can
+    # depend on the account and umask used to run pkgutil.
+    for row in output("lsbom", "-p", "mf", bom).decode().splitlines():
+        raw, path = row.split("\t", 1)
+        mode = int(raw, 8)
+        if stat.S_ISDIR(mode):
+            required = stat.S_IROTH | stat.S_IXOTH
+        elif stat.S_ISREG(mode):
+            required = stat.S_IROTH
+        else:
+            continue
+        require(mode & required == required,
+                f"Mac 安装包内的 {path} 不允许普通用户访问。请在独立目录使用 umask 022 重新归档和导出。")
 
 
 def signing_config():
@@ -302,7 +319,10 @@ class Release:
             else:
                 run("ditto", "-x", "-k", file, folder)
                 apps = (folder / "Payload").glob("*.app")
-            self.verify_app(only(apps, "导出包内的应用"))
+            app = only(apps, "导出包内的应用")
+            if self.mac:
+                verify_installer_permissions(app.parent.parent / "Bom")
+            self.verify_app(app)
         print(f"✓ {file}\nSHA-256  {sha256(file.read_bytes()).hexdigest()}")
 
 
