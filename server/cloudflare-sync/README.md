@@ -1,30 +1,57 @@
-# Cloudflare 同步原型
+# 秘箱 Cloudflare 同步服务
 
-[四端接入设计](../../docs/Cloudflare四端同步设计.md) · [Worker](worker.mjs) · [测试用 Dart 传输实现](test/four_clients_test.dart)
+[四端使用说明](../../README.md#cloudflare-四端同步) · [架构与限制](../../docs/Cloudflare四端同步设计.md) · [服务端](worker.mjs) · [Dart 客户端](../../lib/vault/vault_worker.dart)
 
-一套部署只管理一个个人保险箱，适合自托管验证。默认关闭公开的 workers.dev 和预览地址。仓库没有预设令牌、云端账户或可供直接使用的公共服务器。请只用合成数据验证原型。
+一套部署服务一个个人保险箱。默认在同一个 SQLite Durable Object 里保存索引和加密分片，不需要开通 R2。每台设备使用独立的令牌。仓库没有预置任何个人地址、令牌或云端账号。上线前请先用合成数据在独立的测试服务中验证，再为实际保险箱部署一套空服务。第一个成功的提交会绑定库 ID。
+
+## 自托管
+
+需要 Python 3.10+、Node.js 和 Wrangler 4。以下命令适用于 macOS 或 Linux，使用前先核对 Cloudflare 账户、用量和计费设置。
+
+1. 在项目根目录切换到服务目录，登录并核对目标账户。
+
+   ```sh
+   cd server/cloudflare-sync
+   wrangler login
+   wrangler whoami
+   python3 devices.py init
+   ```
+
+   [devices.py](devices.py) 会在仓库外创建 `~/.config/mixiang-sync/devices.json`，为 iPhone、Mac、Windows 和 Android 各生成一个独立的随机令牌。脚本不会覆盖已有文件。需要隔离多套部署时，每次使用相同的 `--file` 参数为该部署指定独立路径。不要把文件放进 Git 或公共同步目录。
+
+2. 编辑 [wrangler.toml](wrangler.toml)，给新服务选择独立的 `name`，先保持 `workers_dev = false` 和 `preview_urls = false`。如需私有 R2，先创建专用桶，再启用示例中的三行绑定并核对桶名。**已有数据的部署不得直接切换存储方式**，旧数据需要先迁移。
+
+3. 在没有公网入口时先部署并设置授权名单。令牌原文保留在本机，只有摘要数组被写入 [Workers Secret](https://developers.cloudflare.com/workers/configuration/secrets/)。请检查每一步是否成功。
+
+   ```sh
+   wrangler deploy --dry-run
+   wrangler deploy
+   digests=$(python3 devices.py hashes) && printf '%s' "$digests" | wrangler secret put SYNC_DEVICES
+   unset digests
+   ```
+
+4. 准备开放服务后，在本地配置里将 `workers_dev` 设为 `true`，或使用自己的 HTTPS 路由。再次执行 `wrangler deploy`。记下输出的最终 HTTPS 地址，无需加 `/v1`。未提供授权头时，请求 `GET /v1/head` 应返回 401。不要将带个人路由的配置提交到公共仓库。
+
+5. 在第一台设备的「设置 → 跨平台同步」填写 HTTPS 地址和该设备的令牌。测试连接并完成首次同步后，其他设备从欢迎页打开已有保险箱。所有设备用同一个地址，各自只需一枚令牌。主密码和恢复密钥始终在客户端输入。
+
+### 撤销与恢复
+
+- 设备令牌为 32 个随机字节的 64 位小写十六进制文本。Worker 对收到的文本按 UTF-8 计算 SHA-256，用 [timingSafeEqual](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/#timingsafeequal) 核对 1 到 32 枚已授权摘要。配置缺失或格式错误时拒绝访问。
+- 撤销单台设备时，从本机 JSON 移除对应条目，重新执行第 3 步中的摘要生成及 `wrangler secret put` 命令。要撤销全部令牌，可执行 `wrangler secret delete SYNC_DEVICES`。服务端撤销只能阻止后续请求，无法清除设备已保存的数据。
+- 令牌有整库读写权限，请通过安全渠道分发。不要把令牌原文放入 URL、仓库、CI 参数、日志或聊天。丢失令牌文件时可在新路径生成全新的一组令牌，替换摘要名单并在各端更新配置。服务器无法替你找回主密码或恢复密钥。
+- 持有令牌的设备可能提交格式正确但无法解密的数据。客户端独立校验版本依赖、认证标签和解密结果。服务尚未内置限流、用量告警、历史压缩或暂存回收，建议自行管控访问、定期验证独立备份。
 
 ## 本地验证
 
-使用 macOS 或 Linux、Flutter 3.47.4、Python 3.10+、Node.js 和 Wrangler 4。原型在 Node.js 24、Wrangler 4.45.3 上验证。确保 `flutter`、`python3` 和 `wrangler` 在 PATH 中。从项目根目录运行以下命令。
+在项目根目录执行。测试使用 Flutter 3.47.4、Python 3.10+、Wrangler 4.45.3。请确保工具已加入 PATH。
 
 ```sh
 flutter pub get --enforce-lockfile
-python3 server/cloudflare-sync/test/local.py
+python3 -Bu server/cloudflare-sync/test/local.py
+python3 -Bu server/cloudflare-sync/test/local.py --r2
 ```
 
-脚本复制 Worker 到临时目录，启动仅监听回环地址的 Wrangler 本地运行时，生成四个临时设备令牌，并在退出时清理进程与数据。它使用模拟的 R2 和 SQLite 存储，无需访问个人 Cloudflare 资源。
-
-第一阶段使用四个独立目录运行应用的 VaultController，覆盖真实主密码派生、加密记录、暂存后断网重试、分页、新设备导入、跨片录音、离线冲突和删除。第四个实例还会使用建库时传入的手动密钥重设主密码，第一台设备同步后用新主密码解锁并核对录音内容。第二阶段使用额外的合成协议数据验证未授权访问、摘要不匹配、异库上传、提交竞争、批次可见性、固定版本分页和幂等重试。这些合成协议数据不用于真实解锁。
-
-检查 Worker 打包与绑定时，在本目录运行 `wrangler deploy --dry-run`。此命令只检查打包。没有在真实 Cloudflare 账户部署或做容量测试。
-
-## 资源与凭据
-
-- 每份 [wrangler.toml](wrangler.toml) 绑定一个私有 R2 桶 `NODES` 和一个使用 SQLite 的 Durable Object 命名空间 `INDEX`。隔离开发与生产的绑定，禁止公开访问存储桶，不给已提交对象添加过期规则。
-- 设备令牌为独立随机的 32 字节，编码成 64 个小写十六进制字符。请求头为 `Authorization: Bearer <token>`。Worker Secret `SYNC_DEVICES` 是长度 1 至 32 的 JSON 数组，各项为令牌文本 UTF-8 字节的 SHA-256 小写十六进制摘要。客户端持有原始令牌。缺失或错误的配置一律拒绝访问。
-- 令牌由部署者通过安全渠道分发。不得通过 URL、仓库、备份、CI 参数或聊天消息传递。测试脚本只将随机测试值送入临时本地进程。正式令牌的摘要名单使用 [Workers Secrets](https://developers.cloudflare.com/workers/configuration/secrets/) 管理，比较使用 [Workers Web Crypto](https://developers.cloudflare.com/workers/runtime-apis/web-crypto/#timingsafeequal)。
-- 令牌授予对整个库的读写权限。任何获授权设备都可以尝试提交无效数据。客户端必须独立验证原始散列、库标识、认证标签、解密结果和业务依赖。服务端不能代替这些验证。第一批提交绑定库 ID。正式开放前还需要初始化授权、设备撤销、速率与用量限制、孤立暂存清理和恢复演练。
+脚本启动仅监听回环地址的 Wrangler，使用临时存储与合成令牌，不访问个人云端资源。[四个独立客户端](test/four_clients_test.dart)使用正式的控制器与 HTTP 传输层，覆盖断线重试、错误令牌、错误密码、跨片录音、并发冲突、删除、取消切换、恢复改密及重启。随后以合成节点检查未授权访问、散列不匹配、异库拒绝、并发提交、分页、跨分片读回和幂等重试。
 
 ## HTTP 协议 v1
 
@@ -35,10 +62,10 @@ python3 server/cloudflare-sync/test/local.py
 | `GET /v1/head` | 空库返回 `{"vault":null,"head":0}`。首次提交后包含保险箱 UUID 及末尾序号。 |
 | `GET /v1/changes?after=0&through=11&limit=3` | 读取 `(after, through]` 范围的散列，返回 `through`、`next`、`hashes`。下一页将 `after` 设为 `next`。`through` 必须是 0 或已提交的批次末尾，页大小 1–256，默认 128。 |
 | `GET /v1/nodes/<hash>` | 返回已发布节点的准确字节。暂存和不存在的节点都返回 404。 |
-| `PUT /v1/nodes/<hash>` | `application/octet-stream`，正文为一个完整节点的原始 UTF-8 字节，最多 32 MiB。路径值为正文的 SHA-256 小写十六进制。重复上传只保留一份。 |
+| `PUT /v1/nodes/<hash>` | `application/octet-stream`，正文为一个完整节点的原始 UTF-8 字节，SQLite 模式最多 8 MiB，R2 模式最多 32 MiB。路径值为正文的 SHA-256 小写十六进制。重复上传只保留一份。 |
 | `POST /v1/commit` | `application/json`，最多 320 KiB。必填 `vault`、`base`、`hashes`。清单含 1–4096 个不同的散列，顺序决定新增节点的序号。成功返回新 `head`。 |
 
-节点格式与 [Dart 解析器](../../lib/vault/vault_folder.dart) 一致，外层数组形如 `[1, vaultId, slot, parents, payload, source, tag]`。每个节点最多有 1024 个父节点。原型使用内存校验单个节点，32 MiB 是协议上限，不代表在线并发内存验收通过。首次同步超出单批上限时，应停止并提示用户。后续版本需提供多请求暂存清单和一次性发布完整快照的能力。
+节点格式与 [Dart 解析器](../../lib/vault/vault_folder.dart) 一致，外层数组形如 `[1, vaultId, slot, parents, payload, source, tag]`。每个节点最多有 1024 个父节点。客户端限制整份历史最多 100000 个节点、64 MiB。服务端在内存校验节点，应在部署前验证并发和大文件的资源需求。
 
 ```json
 {
@@ -48,7 +75,7 @@ python3 server/cloudflare-sync/test/local.py
 }
 ```
 
-上例仅展示结构。实际值必须来自当前保险箱与已上传节点。服务端先写入 R2，再登记暂存索引。提交只在 SQLite 事务中完成，事务检查首次头部、已登记的散列、父节点和来源依赖。若 R2 写入成功但登记失败，设备可以按相同散列重试。未发布的对象可能占用空间，原型没有自动清理。
+上例仅展示结构。实际值必须来自当前保险箱与已上传节点。SQLite 模式下将 512 KiB 分片和暂存索引在同一事务中写入。R2 模式先写入私有桶，再登记暂存索引。提交只在 SQLite 事务中完成，事务检查首次头部、已登记的散列、父节点和来源依赖。若 R2 写入成功但登记失败，设备可以按相同散列重试。未发布的对象可能占用空间，当前没有自动清理。
 
 | 响应 | 客户端行为 |
 | --- | --- |

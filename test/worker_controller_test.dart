@@ -8,9 +8,27 @@ import 'package:keyfolio/vault/vault.dart';
 Matcher _error(String code) =>
     throwsA(isA<VaultException>().having((e) => e.code, 'code', code));
 
+// Only replace the OS file picker. Vault encryption, decoding and all
+// Worker traffic still use the same production controller and transport.
+class _LocalFiles extends WindowsVaultServices {
+  _LocalFiles(this.root) : super(dataDirectory: root);
+  final Directory root;
+
+  @override
+  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
+    final file = File('${root.parent.path}/export.vbackup');
+    if (method == 'backupExport') {
+      await file.writeAsString((arguments as Map)['payload'] as String);
+      return true as T;
+    }
+    if (method == 'backupPick') return await file.readAsString() as T;
+    return super.invokeMethod<T>(method, arguments);
+  }
+}
+
 Future<VaultController> _open(Directory directory) async {
   final device = VaultController(
-    channel: WindowsVaultServices(dataDirectory: directory),
+    channel: _LocalFiles(directory),
     allowWorkerLoopback: true,
   );
   addTearDown(device.dispose);
@@ -110,6 +128,7 @@ void main() {
     // Replay a real encrypted header produced by a second controller.
     final other = await _open(Directory('${root.path}/other'));
     await other.setup('other-vault');
+    await other.savePlatform(platform);
     final nodes = <String, String>{};
     server.listen((request) async {
       final response = request.response;
@@ -144,6 +163,34 @@ void main() {
       await response.close();
     });
     await other.connectWorker(config);
+
+    // Same sequence number and authentic bytes, but the server reordered
+    // the acknowledged history. A manual sync must check even while idle.
+    final committed = nodes.entries.toList();
+    expect(committed.length, greaterThan(1));
+    nodes
+      ..clear()
+      ..addEntries(committed.reversed);
+    await expectLater(other.syncWorker(), _error('worker_rollback'));
+    expect(other.platforms.single.id, platform.id);
+    nodes
+      ..clear()
+      ..addEntries(committed);
+    await other.syncWorker();
+
+    // Reopen a portable snapshot on another device. Neither encrypted
+    // credentials nor a stale checkpoint should become part of that vault.
+    expect(await other.exportBackupFile(), isTrue);
+    final snap = await File('${root.path}/export.vbackup').readAsString();
+    expect(snap.contains(config.token), isFalse);
+    expect(snap.contains(config.endpoint), isFalse);
+    final restored = await _open(Directory('${root.path}/restored'));
+    await restored.bootstrapFromBackup((await restored.pickBackupFile())!);
+    await restored.unlock('other-vault');
+    expect(restored.workerEnabled, isFalse);
+    expect(restored.platforms.single.id, platform.id);
+    restored.lock();
+
     await vault.savePlatform(platform);
     await vault.deletePlatform(platform.id);
     final previous = vault.recoveryEntries.single.id;
