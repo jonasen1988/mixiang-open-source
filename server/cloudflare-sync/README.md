@@ -1,6 +1,8 @@
 # 秘箱 Cloudflare 同步服务
 
-[四端使用说明](../../README.md#cloudflare-四端同步) · [架构与限制](../../docs/Cloudflare四端同步设计.md) · [服务端](worker.mjs) · [Dart 客户端](../../lib/vault/vault_worker.dart)
+本服务随秘箱公开源码提供，仅限非商业用途。分发时请附上 [许可证](../../LICENSE) 和 [版权声明](../../NOTICE)。
+
+[四端使用说明](../../README.zh-CN.md#cloudflare-四端同步) · [架构与限制](../../docs/Cloudflare四端同步设计.md) · [服务端](worker.mjs) · [Dart 客户端](../../lib/vault/vault_worker.dart)
 
 一套部署服务一个个人保险箱。默认在同一个 SQLite Durable Object 里保存索引和加密分片，不需要开通 R2。每台设备使用独立的令牌。仓库没有预置任何个人地址、令牌或云端账号。上线前请先用合成数据在独立的测试服务中验证，再为实际保险箱部署一套空服务。第一个成功的提交会绑定库 ID。
 

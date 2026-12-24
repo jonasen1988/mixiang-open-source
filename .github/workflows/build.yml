@@ -112,7 +112,9 @@ jobs:
           apk=dist/Mixiang-Android.apk
           unzip -tq "$apk"
           unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libapp.so'
-          unzip -p "$apk" assets/flutter_assets/LICENSE | cmp - LICENSE
+          for file in LICENSE NOTICE; do
+            unzip -p "$apk" "assets/flutter_assets/$file" | cmp - "$file"
+          done
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$signer" verify "$apk"
 
@@ -128,7 +130,7 @@ jobs:
             if (!(Test-Path "$release/$item")) { throw "Missing $item" }
           }
           New-Item -ItemType Directory -Path dist
-          Copy-Item LICENSE "$release/LICENSE"
+          Copy-Item -Path LICENSE,NOTICE -Destination "$release/"
           [System.IO.Compression.ZipFile]::CreateFromDirectory("$PWD/$release", "$PWD/dist/Mixiang-Windows-x64.zip")
 
       - name: 编译并打包 macOS 应用
@@ -139,7 +141,7 @@ jobs:
           codesign --verify --deep --strict "$app"
           mkdir -p dist build/package
           ditto "$app" 'build/package/秘箱.app'
-          cp LICENSE build/package/
+          cp LICENSE NOTICE build/package/
           ditto -c -k build/package dist/Mixiang-macOS.zip
 
       - name: 编译 iOS 主程序和扩展并打包未签名 IPA
@@ -151,7 +153,7 @@ jobs:
           test -f "$app/PlugIns/ExpiryWidget.appex/ExpiryWidget"
           mkdir -p dist build/Payload
           ditto "$app" 'build/Payload/秘箱.app'
-          cp LICENSE 'build/Payload/秘箱.app/LICENSE'
+          cp LICENSE NOTICE 'build/Payload/秘箱.app/'
           ditto -c -k --keepParent build/Payload dist/Mixiang-iOS-unsigned.ipa
 
       - name: 上传编译产物
@@ -227,5 +229,5 @@ jobs:
 
           # gh creates a draft and publishes it only after all assets are uploaded.
           gh release create "$tag" "${files[@]}" SHA256SUMS.txt --verify-tag \
-            --title "秘箱开源版 $tag" --generate-notes \
-            --notes 'Android APK 使用临时开发签名，不同批次安装前请先导出加密备份，无法覆盖安装时需卸载旧版。Windows x64 请完整解压后运行 Mixiang.exe。macOS 使用临时签名，未经 Apple 公证。iOS IPA 未签名，需为主程序和两个扩展配置签名与相应权限。'
+            --title "秘箱 $tag" --generate-notes \
+            --notes '本版采用 PolyForm Noncommercial License 1.0.0，仅限非商业用途。请保留 LICENSE 与 NOTICE。Android APK 使用临时开发签名，不同批次安装前请先导出加密备份，无法覆盖安装时需卸载旧版。Windows x64 请完整解压后运行 Mixiang.exe。macOS 使用临时签名，未经 Apple 公证。iOS IPA 未签名，需为主程序和两个扩展配置签名与相应权限。'

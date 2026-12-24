@@ -149,8 +149,8 @@ class Release:
         return self.bundle if target == "Runner" else f"{self.bundle}.{target}"
 
     def check(self, need_installer):
-        require((ROOT / "LICENSE").is_file() and (ROOT / "lib/plugins/ai_assistant.dart").is_file(),
-                "请在秘箱开源版源码目录中运行。")
+        require(all((ROOT / name).is_file() for name in ("LICENSE", "NOTICE", "lib/plugins/ai_assistant.dart")),
+                "请在包含 LICENSE 和 NOTICE 的秘箱源码目录中运行。")
         ids = signing_identities(self.team)
         certificates = {digest for digest, name in ids.items() if name == "Apple Distribution"}
         require(certificates, "本机缺少本团队有效的 Apple Distribution 证书及私钥。")
