@@ -358,6 +358,7 @@ class _Disk {
     this.recoveryArchive,
     this.pendingSnapshot,
     this.documentsIdentity,
+    this.workerEnvelope,
     Set<String>? fileSources,
     Map<String, String>? folderNodes,
     Map<String, String>? folderApplied,
@@ -375,6 +376,8 @@ class _Disk {
   String? restorePoint, qiniuWitness;
   final Set<String> fileSources;
   String? documentsIdentity;
+  // AEAD-sealed local-only transport credential and acknowledged cursor.
+  String? workerEnvelope;
   _Record header;
   final Map<String, _Record> records;
   String? cloudAccount;
@@ -402,6 +405,7 @@ class _Disk {
     recoveryArchive: recoveryArchive,
     pendingSnapshot: pendingSnapshot,
     documentsIdentity: documentsIdentity,
+    workerEnvelope: workerEnvelope,
     fileSources: Set.of(fileSources),
     folderNodes: Map.of(folderNodes),
     folderApplied: Map.of(folderApplied),
@@ -421,6 +425,7 @@ class _Disk {
     'recoveryArchive': ?recoveryArchive,
     'pendingSnapshot': pendingSnapshot,
     if (documentsIdentity != null) 'documentsIdentity': documentsIdentity,
+    'workerEnvelope': ?workerEnvelope,
     if (folderNodes.isNotEmpty || fileSources.isNotEmpty)
       'fileSources': fileSources.toList()..sort(),
     if (folderNodes.isNotEmpty) 'folderNodes': folderNodes,
@@ -444,6 +449,7 @@ class _Disk {
       recoveryArchive: data['recoveryArchive'] as String?,
       pendingSnapshot: data['pendingSnapshot'] as String?,
       documentsIdentity: data['documentsIdentity'] as String?,
+      workerEnvelope: data['workerEnvelope'] as String?,
       fileSources:
           (data['fileSources'] as List?)?.cast<String>().toSet() ??
           ((data['folderNodes'] as Map?)?.isNotEmpty == true

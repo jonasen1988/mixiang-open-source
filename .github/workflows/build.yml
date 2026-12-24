@@ -27,6 +27,8 @@ jobs:
         include:
           - target: Tests
             runner: ubuntu-24.04
+          - target: Android
+            runner: ubuntu-24.04
           - target: Windows
             runner: windows-2022
           - target: macOS
@@ -49,6 +51,19 @@ jobs:
         run: |
           dart analyze lib test integration_test
           flutter test --no-pub --concurrency=4 --reporter expanded
+
+      - name: 编译并验证 Android APK
+        if: matrix.target == 'Android'
+        run: |
+          flutter config --jdk-dir "$JAVA_HOME_17_X64"
+          flutter build apk --release --no-pub
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk dist/Mixiang-Android.apk
+          apk=dist/Mixiang-Android.apk
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" | grep -x 'lib/arm64-v8a/libapp.so'
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify "$apk"
 
       - name: 编译 Windows x64
         if: matrix.target == 'Windows'
@@ -107,7 +122,7 @@ jobs:
       actions: read
       contents: write
     steps:
-      - name: 核对版本、校验三个安装包并发布
+      - name: 核对版本、校验四个安装包并发布
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,7 +147,7 @@ jobs:
           fi
 
           # Download the original files, preserving ZIP/IPA bytes and executable bits.
-          files=(Mixiang-Windows-x64.zip Mixiang-macOS.zip Mixiang-iOS-unsigned.ipa)
+          files=(Mixiang-Android.apk Mixiang-Windows-x64.zip Mixiang-macOS.zip Mixiang-iOS-unsigned.ipa)
           gh api "$repo/actions/runs/$GITHUB_RUN_ID/artifacts" > artifacts.json
           for file in "${files[@]}"; do
             artifact=$(jq -ce --arg name "$file" '
@@ -157,4 +172,4 @@ jobs:
           # gh creates a draft and publishes it only after all assets are uploaded.
           gh release create "$tag" "${files[@]}" SHA256SUMS.txt --verify-tag \
             --title "秘箱开源版 $tag" --generate-notes \
-            --notes 'Windows x64 请完整解压后运行 Mixiang.exe。macOS 使用临时签名，未经 Apple 公证。iOS IPA 未签名，需为主程序和两个扩展配置签名与相应权限。'
+            --notes 'Android APK 使用临时开发签名，不同批次安装前请先导出加密备份，无法覆盖安装时需卸载旧版。Windows x64 请完整解压后运行 Mixiang.exe。macOS 使用临时签名，未经 Apple 公证。iOS IPA 未签名，需为主程序和两个扩展配置签名与相应权限。'

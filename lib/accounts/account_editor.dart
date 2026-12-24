@@ -362,7 +362,7 @@ class _AccountEditorState extends State<AccountEditor>
               icon: const Icon(Icons.camera_alt_outlined),
               label: const Text('拍摄二维码'),
             ),
-          if (!isWindowsDesktop)
+          if (!usesLocalBackup)
             TextButton.icon(
               onPressed: _readingQr ? null : () => _scan('file'),
               icon: const Icon(Icons.image_outlined),

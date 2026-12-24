@@ -89,7 +89,15 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
   set selectedAccount(String? id) => location.selectedAccount = id;
   bool get editing => location.editing;
   VaultAccount? editingAccount;
-  Timer? refreshTimer, pushTimer, incomingTimer;
+  Timer? refreshTimer, pushTimer, incomingTimer, workerRetry;
+  bool workerPaused = false;
+  int retrySeconds = 10;
+  bool get foreground {
+    final state = WidgetsBinding.instance.lifecycleState;
+    return !widget.locking &&
+        (state == null || state == AppLifecycleState.resumed);
+  }
+
   bool checkingIncoming = false;
   File? prefs;
   DateTime? lastSync;
@@ -120,14 +128,14 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
     }
     preferencesLoaded = _initialize();
     unawaited(_applyPersonalAiConfig());
-    if (!isWindowsDesktop) {
+    if (!usesLocalBackup) {
       incomingTimer = Timer.periodic(const Duration(seconds: 4), (_) {
         unawaited(_checkIncoming());
       });
     }
     refreshTimer = Timer.periodic(const Duration(minutes: 1), (_) {
       if (mounted) setState(() {});
-      if (cloudEnabled && !differentVault) unawaited(_sync());
+      _autoSync();
     });
   }
 
@@ -152,19 +160,29 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
       if (!mounted) return;
       setState(() {
         cloudEnabled =
-            !isWindowsDesktop &&
+            !usesLocalBackup &&
+            !vault.workerEnabled &&
             (widget.openedFromICloud || config['sync'] == true);
         // A timestamp from another service cannot attest to an iCloud Drive upload.
-        lastSync = !widget.openedFromICloud && config['mode'] == 'documents'
+        lastSync =
+            !vault.workerEnabled &&
+                !widget.openedFromICloud &&
+                config['mode'] == 'documents'
             ? DateTime.tryParse(config['lastSync'] as String? ?? '')
             : null;
       });
-      if (widget.openedFromICloud) await _writePreferences();
+      if (widget.openedFromICloud ||
+          (vault.workerEnabled && config['sync'] == true)) {
+        await _writePreferences();
+      }
       if (mounted && cloudEnabled) unawaited(_sync());
     } catch (_) {
       /* Local account management also works without device preferences. */
     }
-    if (mounted) _changed();
+    if (mounted) {
+      _changed();
+      if (vault.workerEnabled) _autoSync();
+    }
   }
 
   Future<void> _writePreferences() async {
@@ -207,7 +225,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
   }
 
   Future<void> _remind(bool ask) async {
-    if (isWindowsDesktop) return;
+    if (usesLocalBackup) return;
     try {
       final status = await VaultReminders.reconcile(
         vault.accounts,
@@ -236,7 +254,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
       _queueWidgetLink();
       setState(() {});
       unawaited(_remind(false));
-      if (cloudEnabled && !differentVault) unawaited(_sync());
+      _autoSync();
     }
   }
 
@@ -270,8 +288,61 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
     }
   }
 
+  void _autoSync() {
+    if (!mounted || !vault.unlocked) return;
+    if (vault.workerEnabled) {
+      if (!foreground || workerPaused || workerRetry?.isActive == true) return;
+    } else if (!cloudEnabled || differentVault) {
+      return;
+    }
+    unawaited(_sync());
+  }
+
+  void _resetWorkerRetry() {
+    workerRetry?.cancel();
+    workerPaused = false;
+    retrySeconds = 10;
+  }
+
+  Future<void> _configureWorker(WorkerConfig? config) async {
+    await preferencesLoaded;
+    if (!mounted || !vault.unlocked || widget.locking) return;
+    if (cloudEnabled) throw const VaultException('请先关闭 iCloud 同步。');
+    if (syncing) throw const VaultException('正在同步，请稍后重试。');
+    setState(() {
+      syncing = true;
+      syncMessage = '';
+    });
+    try {
+      // Persist the provider choice before changing the link, so even a
+      // restart after disconnect cannot re-enable an old iCloud preference.
+      lastSync = null;
+      await _writePreferences();
+      if (!mounted || !vault.unlocked || widget.locking) return;
+      if (config == null) {
+        await vault.disconnectWorker();
+      } else {
+        await vault.connectWorker(config);
+      }
+      _resetWorkerRetry();
+      pushTimer?.cancel();
+    } finally {
+      _finishSync();
+    }
+  }
+
+  void _finishSync() {
+    if (!mounted) return;
+    setState(() => syncing = false);
+    if (syncAgain && vault.unlocked) {
+      syncAgain = false;
+      _queueSync();
+    }
+  }
+
   Future<void> _sync() async {
     if (!vault.unlocked || !mounted) return;
+    if (vault.workerEnabled ? !foreground : !cloudEnabled) return;
     if (syncing) {
       syncAgain = true;
       return;
@@ -281,7 +352,14 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
       fileDownloadFraction = null;
       syncMessage = '';
     });
+    final worker = vault.workerEnabled;
     try {
+      if (worker) {
+        workerRetry?.cancel();
+        await vault.syncWorker();
+        _resetWorkerRetry();
+        return;
+      }
       await _syncDocuments();
       if (!mounted || !vault.unlocked) return;
       setState(() {
@@ -292,6 +370,26 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
       await _writePreferences();
     } catch (e) {
       if (!mounted) return;
+      if (worker) {
+        if (!vault.unlocked || !vault.workerEnabled) return;
+        final code = e is VaultException ? e.code : null;
+        workerPaused = const {
+          'worker_auth',
+          'foreign_vault',
+          'worker_rollback',
+        }.contains(code);
+        syncMessage = switch (code) {
+          'worker_auth' => '设备令牌无效或已撤销，请重新配置连接。',
+          'foreign_vault' => '云端保险箱与本机不同，已暂停自动同步。请检查服务地址。',
+          'worker_rollback' => '云端版本早于上次同步，已暂停自动同步。请检查服务数据。',
+          _ => displayError(e),
+        };
+        if (!workerPaused) {
+          workerRetry = Timer(Duration(seconds: retrySeconds), _autoSync);
+          retrySeconds = (retrySeconds * 2).clamp(10, 300);
+        }
+        return;
+      }
       setState(() {
         differentVault = e is VaultException && e.code == 'foreign_vault';
         syncMessage = switch (e) {
@@ -303,13 +401,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
         };
       });
     } finally {
-      if (mounted) {
-        setState(() => syncing = false);
-        if (syncAgain && cloudEnabled && vault.unlocked) {
-          syncAgain = false;
-          _queueSync();
-        }
-      }
+      _finishSync();
     }
   }
 
@@ -372,6 +464,9 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
   Future<void> _toggleCloud(bool enabled) async {
     await preferencesLoaded;
     if (!mounted || !vault.unlocked) return;
+    if (enabled && vault.workerEnabled) {
+      throw const VaultException('请先断开 Cloudflare 同步。');
+    }
     setState(() {
       cloudEnabled = enabled;
       syncMessage = '';
@@ -405,11 +500,9 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
   }
 
   void _queueSync() {
-    if (!cloudEnabled || differentVault) return;
+    if (!vault.workerEnabled && (!cloudEnabled || differentVault)) return;
     pushTimer?.cancel();
-    pushTimer = Timer(const Duration(seconds: 1), () {
-      if (mounted && cloudEnabled) unawaited(_sync());
-    });
+    pushTimer = Timer(const Duration(seconds: 1), _autoSync);
   }
 
   Future<void> _save(VaultAccount account, VaultAccount? baseline) async {
@@ -613,6 +706,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
     vault.removeListener(_changed);
     incomingTimer?.cancel();
     refreshTimer?.cancel();
+    workerRetry?.cancel();
     pushTimer?.cancel();
     super.dispose();
   }
@@ -627,6 +721,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
     }
     if (!widget.locking && (oldWidget.locking || departed) && vault.unlocked) {
       privacyMenu?.restore(vault.navigationVaultId);
+      if (vault.workerEnabled) _queueSync();
     }
     if (oldWidget.expiryWidgetLink != widget.expiryWidgetLink) {
       oldWidget.expiryWidgetLink?.removeListener(_queueWidgetLink);
@@ -1092,6 +1187,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
                               ? _useICloudVault
                               : null,
                           onSync: _sync,
+                          onConfigureWorker: _configureWorker,
                           onRestore: _queueSync,
                         ),
                       ],

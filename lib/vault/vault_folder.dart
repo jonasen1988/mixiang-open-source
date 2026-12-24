@@ -441,6 +441,10 @@ extension _Folder on VaultController {
       documentsIdentity: identity,
     );
     if (incoming.id != graph.vault) throw _invalidFolder;
+    _stageFolderImport(incoming, replacing);
+  }
+
+  void _stageFolderImport(_Disk incoming, bool replacing) {
     if (replacing) {
       if (incoming.id == _disk.id) {
         throw const VaultException(
@@ -449,6 +453,8 @@ extension _Folder on VaultController {
         );
       }
       _localBeforeReplacement = _disk;
+      _worker = null;
+      _workerSyncedDisk = null;
       _generation++;
       _key?.destroy();
       _key = null;
@@ -478,6 +484,17 @@ extension _Folder on VaultController {
     // source. An incomplete replica can be retried when its history arrives.
     final graph = _FolderGraph.read(files, expectedVault: disk.id);
     final header = graph.newestHeader();
+    await _unlockRevisionHeader(password, generation, graph, disk, header);
+  }
+
+  Future<void> _unlockRevisionHeader(
+    String password,
+    int generation,
+    _FolderGraph graph,
+    _Disk disk,
+    _Revision header, {
+    Future<void> Function(SecretKey)? beforeActivate,
+  }) async {
     final localKeys = disk.keys;
     final keys = jsonDecode(header.payload!) as Map<String, dynamic>;
     if (header.payload != disk.header.payload &&
@@ -488,6 +505,8 @@ extension _Folder on VaultController {
     try {
       await _verifyHeader(key, localKeys);
       graph.verify(await _folderSigner(key));
+      await beforeActivate?.call(key);
+      _checkGeneration(generation);
       disk.header = disk.header.edited(header.payload!);
       await _activate(disk, key, generation);
     } finally {
@@ -619,11 +638,35 @@ extension _Folder on VaultController {
   }
 
   Future<void> _syncFolder(int generation, _FileReplica source) async {
-    final key = _unlockedKey;
+    if (!unlocked) throw const VaultException('请先解锁保险箱。');
     final disk = _disk.copy();
     final identity = await _fileIdentity(source);
     final remote = await _folderFiles(source, identity);
     if (identity != null) disk.documentsIdentity = identity;
+    final additions = await _mergeRevisions(disk, remote, generation);
+    if (additions.isNotEmpty) {
+      _checkGeneration(generation);
+      await _bridge.invokeMethod<void>(source.writeMethod, {
+        'entries': additions,
+        'identity': ?identity,
+      });
+    }
+    if (!disk.fileSources.contains(source.name)) {
+      final linked = disk.copy();
+      linked.fileSources.add(source.name);
+      await _store(linked, generation: generation);
+    }
+  }
+
+  // Shared by the file and HTTP transports. Only fully verified graph data
+  // becomes local state. The caller owns transport acknowledgement and retries.
+  Future<Map<String, String>> _mergeRevisions(
+    _Disk disk,
+    Map<String, String> remote,
+    int generation,
+  ) async {
+    _checkGeneration(generation);
+    final key = _unlockedKey;
     final payloads = {
       'header': disk.header.payload,
       for (final entry in disk.records.entries)
@@ -633,11 +676,7 @@ extension _Folder on VaultController {
         .where((e) => _hash(e.value) != disk.folderApplied[e.key])
         .toList();
     if (edits.isEmpty && mapEquals(remote, disk.folderNodes)) {
-      if (disk.fileSources.add(source.name)) {
-        _checkGeneration(generation);
-        await _store(disk);
-      }
-      return;
+      return const {};
     }
     final local = _FolderGraph.read(disk.folderNodes, expectedVault: disk.id);
     final signer = await _folderSigner(key);
@@ -678,17 +717,6 @@ extension _Folder on VaultController {
     // Persist authored revisions and their observed parents before transferring
     // any file. Interrupted or partially delivered writes can then be replayed.
     await _publish(disk, key, generation, prepared: merged);
-    if (additions.isNotEmpty) {
-      _checkGeneration(generation);
-      await _bridge.invokeMethod<void>(source.writeMethod, {
-        'entries': additions,
-        'identity': ?identity,
-      });
-    }
-    if (!disk.fileSources.contains(source.name)) {
-      final linked = disk.copy();
-      linked.fileSources.add(source.name);
-      await _store(linked);
-    }
+    return additions;
   }
 }

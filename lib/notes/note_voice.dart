@@ -241,7 +241,7 @@ class _VoicePanelState extends State<_VoicePanel>
     final clips = note.voiceClips;
     final hasRoom =
         clips.length < VaultNote.maxVoiceClips && _available >= 64 * 1024;
-    if (isWindowsDesktop) {
+    if (usesLocalBackup) {
       if (clips.isEmpty) return const SizedBox.shrink();
       return Text(
         tr(

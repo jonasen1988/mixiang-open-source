@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import '../accounts/quick_account_row.dart';
 import 'platform_jump.dart';
+import 'platform_support.dart';
 import 'pinyin_search.dart';
 import 'l10n.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import '../vault/vault.dart';
 import 'style.dart';
 
 bool get usesQuickPlatforms =>
+    isAndroidDevice ||
     defaultTargetPlatform == TargetPlatform.iOS ||
     defaultTargetPlatform == TargetPlatform.macOS;
 

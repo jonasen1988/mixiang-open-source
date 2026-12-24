@@ -174,7 +174,7 @@ class _AssetFieldsState extends State<AssetFields> {
               }
             }),
           ),
-          if (!isWindowsDesktop && asset.expiresAt != null)
+          if (!usesLocalBackup && asset.expiresAt != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: DropdownButtonFormField<AssetAdvanceReminder>(

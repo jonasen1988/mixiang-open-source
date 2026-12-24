@@ -11,6 +11,7 @@ import 'vault_resume_location.dart';
 import '../vault/vault.dart';
 import 'home.dart';
 import 'platform_support.dart';
+import 'worker_sync_dialog.dart';
 import 'expiry_widget_link.dart';
 import 'ios_back_swipe.dart';
 import 'auto_lock_preference.dart';
@@ -61,6 +62,11 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
   bool openedFromICloud = false;
   bool switchingFromLocal = false;
   bool useSyncedPassword = false;
+  WorkerConfig? workerUnlock;
+  bool openingWorker = false;
+  bool get usingRemotePassword => workerUnlock != null || useSyncedPassword;
+  Timer? pickerTimeout;
+  Completer<void>? pickerResume;
   bool cloudVaultFound = false;
   Completer<bool>? cloudDownload;
   bool busy = false, recovering = false, obscure = true;
@@ -92,6 +98,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     confirmRecovery.clear();
     rejected.clear();
     useSyncedPassword = false;
+    workerUnlock = null;
     obscure = true;
   }
 
@@ -154,7 +161,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
   }
 
   Future<bool> _checkForCloudVault() async {
-    if (isWindowsDesktop) return false;
+    if (usesLocalBackup) return false;
     try {
       final status = await vault.documentsDownloadStatus().timeout(
         const Duration(seconds: 2),
@@ -336,7 +343,15 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     if (away || !mounted) return;
     widget.background.value = true;
     if (vault.unlocked) relockProtectedNotes(vault);
-    if (importingBackup && !vault.hasVault) vault.cancelPendingImport();
+    final picking =
+        isAndroidDevice &&
+        AndroidVaultServices.pickingBackup &&
+        !authenticating;
+    if ((importingBackup && !picking && !vault.hasVault) ||
+        openingWorker ||
+        vault.pendingWorkerImport) {
+      vault.cancelPendingImport();
+    }
     setState(() {
       away = true;
       backgroundCount++;
@@ -345,6 +360,24 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
         backupProgress = '';
       }
     });
+    // Android SAF opens a separate Activity. Keep the privacy cover in place
+    // throughout selection, and bound the exception to automatic locking.
+    if (picking) {
+      _clearCredentials();
+      pickerResume = Completer<void>();
+      pickerTimeout = Timer(const Duration(seconds: 30), () {
+        if (!mounted || !away) return;
+        foregroundSession++;
+        _completePicker();
+        if (vault.unlocked) {
+          unawaited(_lock(automatic: true));
+        } else if (importingBackup) {
+          vault.cancelPendingImport();
+        }
+      });
+      _safeFrame();
+      return;
+    }
     if (!autoLockEnabled && vault.unlocked && !authenticating) {
       idle?.cancel();
       _requestDeviceUnlock = false;
@@ -368,11 +401,18 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     _safeFrame();
   }
 
+  void _completePicker() {
+    pickerTimeout?.cancel();
+    pickerResume?.complete();
+    pickerResume = null;
+  }
+
   void _foreground() {
     if (!mounted) return;
     if (away) {
       expiryWidget?.resume();
       setState(() => away = false);
+      _completePicker();
       widget.background.value = false;
     }
     _safeFrame();
@@ -421,7 +461,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
           !vault.unlocked &&
           !vault.pendingImport &&
           !recovering &&
-          !useSyncedPassword &&
+          !usingRemotePassword &&
           cloudDownload == null) {
         if (vault.canUnlockPasswordless) {
           unawaited(
@@ -525,6 +565,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _completePicker();
     expiryWidgetLink.dispose();
     idle?.cancel();
     WidgetsBinding.instance.removeObserver(this);
@@ -571,8 +612,12 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
         );
       }
     } else {
-      final switching = vault.hasStagedReplacement;
-      if (useSyncedPassword) {
+      final switching =
+          vault.hasStagedReplacement && !vault.pendingWorkerImport;
+      final worker = workerUnlock;
+      if (worker != null) {
+        await vault.unlockWithWorkerPassword(password.text, worker);
+      } else if (useSyncedPassword) {
         await vault.unlockWithDocumentsPassword(password.text);
       } else {
         await vault.unlock(password.text);
@@ -601,6 +646,44 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> _openWorker() async {
+    final session = foregroundSession;
+    bool current() => mounted && !away && session == foregroundSession;
+    _clearCredentials();
+    final config = await requestWorkerConnection(
+      context,
+      vault,
+      vault.hasVault ? WorkerAction.unlock : WorkerAction.open,
+    );
+    if (config == null || !current()) return;
+    if (vault.hasVault) {
+      if (vault.canUnlockWithWorkerPassword) {
+        setState(() => workerUnlock = config);
+      }
+      return;
+    }
+    openingWorker = true;
+    setState(() => backupProgress = '正在读取 Cloudflare 保险箱…');
+    try {
+      await vault.bootstrapFromWorker(config);
+      if (!current()) vault.cancelPendingImport();
+    } catch (_) {
+      if (current()) rethrow;
+    } finally {
+      openingWorker = false;
+      if (mounted) setState(() => backupProgress = '');
+    }
+  }
+
+  Widget _workerButton() => TextButton.icon(
+    key: const ValueKey('worker-open'),
+    onPressed: busy ? null : () => _run(_openWorker),
+    icon: const Icon(Icons.cloud_sync_outlined),
+    label: Text(
+      vault.hasVault ? '使用 Cloudflare 最新主密码' : '打开已有的 Cloudflare 保险箱',
+    ),
+  );
+
   Widget _qiniuRestoreButton() => TextButton(
     onPressed: busy
         ? null
@@ -628,9 +711,16 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
         context,
         vault,
         location: location,
-        active: current,
+        active: () =>
+            current() ||
+            (mounted &&
+                location == BackupLocation.file &&
+                pickerResume != null &&
+                session == foregroundSession),
         progress: progress,
       );
+      final resume = pickerResume;
+      if (resume != null) await resume.future;
       if (id == null || !current()) return;
       _clearCredentials();
       progress('正在读取加密备份…');
@@ -875,12 +965,15 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
             child: const Text('从历史备份恢复'),
           ),
           _qiniuRestoreButton(),
+          _workerButton(),
         ] else ...[
           Text(
             recovering
                 ? '重设主密码'
                 : setup
                 ? '创建个人保险箱'
+                : vault.pendingWorkerImport || workerUnlock != null
+                ? '解锁 Cloudflare 保险箱'
                 : vault.hasStagedReplacement || useSyncedPassword
                 ? '解锁 iCloud 保险箱'
                 : '解锁保险箱',
@@ -898,7 +991,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
                 ? '用一个主密码，加密保存你的账户和验证码。'
                 : vault.hasStagedReplacement
                 ? '请输入创建云端保险箱时设置的主密码。解锁成功后，本机原有保险箱会以加密副本保留。'
-                : useSyncedPassword
+                : usingRemotePassword || vault.pendingWorkerImport
                 ? '请输入这个保险箱当前的主密码。'
                 : '输入主密码，查看已保存的账户。',
             style: const TextStyle(fontSize: 15, height: 1.55, color: slate),
@@ -970,7 +1063,12 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
             ),
           ),
           const SizedBox(height: 10),
-          if (setup && !isWindowsDesktop) ...[
+          if (setup ||
+              (!recovering &&
+                  !usingRemotePassword &&
+                  vault.canUnlockWithWorkerPassword))
+            _workerButton(),
+          if (setup && !usesLocalBackup) ...[
             TextButton.icon(
               onPressed: busy ? null : () => _run(_openSynced),
               icon: const Icon(Icons.cloud_download_outlined),
@@ -989,20 +1087,21 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
               child: const Text('从加密备份文件恢复'),
             )
           else ...[
-            if (!isWindowsDesktop &&
+            if (!usesLocalBackup &&
+                !vault.workerEnabled &&
                 !recovering &&
                 !vault.pendingImport &&
-                !useSyncedPassword)
+                !usingRemotePassword)
               TextButton.icon(
                 onPressed: busy ? null : () => _run(_openSynced),
                 icon: const Icon(Icons.cloud_download_outlined),
                 label: const Text('打开已有的 iCloud 保险箱'),
               ),
-            if (vault.pendingImport || useSyncedPassword)
+            if (vault.pendingImport || usingRemotePassword)
               TextButton(
                 onPressed: busy ? null : _leaveImportedVault,
                 child: Text(
-                  vault.hasStagedReplacement || useSyncedPassword
+                  vault.hasStagedReplacement || usingRemotePassword
                       ? '返回本机保险箱'
                       : '返回',
                 ),
@@ -1025,7 +1124,7 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     final canGoBack =
         !busy &&
         code == null &&
-        (recovering || vault.pendingImport || useSyncedPassword);
+        (recovering || vault.pendingImport || usingRemotePassword);
     return IosBackSwipe(
       enabled: canGoBack,
       onBack: recovering ? _toggleRecovery : _leaveImportedVault,

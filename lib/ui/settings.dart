@@ -9,6 +9,7 @@ import '../plugins/ai_record_page.dart';
 import '../vault/vault.dart';
 import 'style.dart';
 import 'platform_support.dart';
+import 'worker_sync_dialog.dart';
 import 'backup_picker.dart';
 import '../plugins/qiniu_backup.dart';
 import 'change_password_dialog.dart';
@@ -33,6 +34,7 @@ class VaultSettings extends StatefulWidget {
     required this.lastSync,
     required this.onToggleCloud,
     this.useICloudVault,
+    this.onConfigureWorker,
     required this.onSync,
     required this.onRestore,
     this.onShowPanel,
@@ -50,6 +52,7 @@ class VaultSettings extends StatefulWidget {
   final Future<void> Function(bool) onToggleCloud;
   final Future<void> Function() onSync;
   final Future<void> Function()? useICloudVault;
+  final Future<void> Function(WorkerConfig? config)? onConfigureWorker;
   final VoidCallback onRestore;
   final ValueChanged<SettingsPanel>? onShowPanel;
   @override
@@ -159,13 +162,127 @@ class _VaultSettingsState extends State<VaultSettings> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(const SnackBar(content: Text('主密码已修改。')));
-    if (widget.cloudEnabled && widget.useICloudVault == null) {
+    if (widget.vault.workerEnabled ||
+        (widget.cloudEnabled && widget.useICloudVault == null)) {
       await _run(widget.onSync);
     }
   }
 
+  Future<void> _configureWorker({bool disconnect = false}) async {
+    final vault = widget.vault;
+    final session = vault.sessionGeneration;
+    bool active() =>
+        mounted && vault.unlocked && vault.sessionGeneration == session;
+    Future<bool> confirm(String title, String text, String action) async =>
+        await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(title),
+            content: Text(text),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: Text(action),
+              ),
+            ],
+          ),
+        ) ==
+        true;
+
+    try {
+      if (disconnect) {
+        final agreed = await confirm(
+          '断开 Cloudflare 同步？',
+          '本机和云端已有的数据都会保留。本机会移除连接信息，之后的更改只保存在本机。',
+          '断开',
+        );
+        if (agreed && active()) await widget.onConfigureWorker!(null);
+        return;
+      }
+      final config = await requestWorkerConnection(
+        context,
+        vault,
+        WorkerAction.connect,
+      );
+      if (config == null || !active()) return;
+      try {
+        await widget.onConfigureWorker!(config);
+      } on VaultException catch (e) {
+        if (!active()) return;
+        if (e.code != 'foreign_vault' || vault.workerEnabled) rethrow;
+        final agreed = await confirm(
+          '切换到 Cloudflare 里的保险箱？',
+          '云端与本机是两个不同的保险箱。输入云端保险箱的主密码并解锁成功后才会切换。本机原保险箱会以加密备份保留。',
+          '继续',
+        );
+        if (agreed && active()) await vault.stageWorkerReplacement(config);
+      }
+    } catch (e) {
+      if (mounted && active()) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(displayError(e))));
+      }
+    }
+  }
+
+  Widget _workerSettings() {
+    final vault = widget.vault;
+    final enabled = vault.workerEnabled;
+    final last = vault.workerLastSync;
+    final disabled = busy || widget.syncing || widget.cloudEnabled;
+    return group('跨平台同步', [
+      ListTile(
+        key: const ValueKey('worker-setup'),
+        leading: const Icon(Icons.cloud_sync_outlined),
+        title: Text(enabled ? 'Cloudflare 同步已开启' : '连接 Cloudflare Worker'),
+        subtitle: Text(
+          widget.cloudEnabled
+              ? '请先关闭 iCloud 同步'
+              : enabled
+              ? '${vault.workerEndpoint}\n点击更新连接信息'
+              : '通过自托管服务在 iPhone、Mac、Windows 和 Android 之间同步加密保险箱',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: disabled ? null : () => _run(_configureWorker),
+      ),
+      if (enabled) ...[
+        const Divider(height: 1),
+        ListTile(
+          key: const ValueKey('worker-sync-now'),
+          leading: const Icon(Icons.sync),
+          title: Text(widget.syncing ? '正在同步…' : '立即同步'),
+          subtitle: Text(
+            [
+              if (widget.syncMessage.isNotEmpty) widget.syncMessage,
+              last == null
+                  ? '等待首次同步'
+                  : '上次同步 · ${shortDate(last.toLocal(), includeTime: true)}',
+            ].join('\n'),
+          ),
+          onTap: disabled ? null : () => _run(widget.onSync),
+        ),
+        const Divider(height: 1),
+        ListTile(
+          key: const ValueKey('worker-disconnect'),
+          leading: const Icon(Icons.link_off_outlined),
+          title: const Text('断开 Cloudflare 同步'),
+          onTap: disabled
+              ? null
+              : () => _run(() => _configureWorker(disconnect: true)),
+        ),
+      ],
+      if (widget.syncing && !widget.cloudEnabled)
+        const LinearProgressIndicator(semanticsLabel: '同步进度'),
+    ]);
+  }
+
   Future<void> _create() async {
-    if (isWindowsDesktop) {
+    if (usesLocalBackup) {
       if (!await widget.vault.exportBackupFile()) return;
     } else {
       await widget.vault.createBackup();
@@ -173,7 +290,7 @@ class _VaultSettingsState extends State<VaultSettings> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(isWindowsDesktop ? '已保存加密备份文件' : '已创建 iCloud 加密备份'),
+          content: Text(usesLocalBackup ? '已保存加密备份文件' : '已创建 iCloud 加密备份'),
         ),
       );
     }
@@ -189,7 +306,7 @@ class _VaultSettingsState extends State<VaultSettings> {
       vault,
       location: previous
           ? BackupLocation.restorePoint
-          : isWindowsDesktop
+          : usesLocalBackup
           ? BackupLocation.file
           : BackupLocation.iCloud,
       active: active,
@@ -329,7 +446,7 @@ class _VaultSettingsState extends State<VaultSettings> {
           onChanged: busy ? null : _togglePasswordless,
         ),
         const Divider(height: 1),
-        if (!isWindowsDesktop) ...[
+        if (!usesLocalBackup) ...[
           SwitchListTile(
             secondary: const Icon(Icons.fingerprint),
             title: const Text('生物识别解锁'),
@@ -385,7 +502,7 @@ class _VaultSettingsState extends State<VaultSettings> {
                 ? null
                 : () => widget.onShowPanel?.call(SettingsPanel.health),
           ),
-          if (!isWindowsDesktop) ...[
+          if (!usesLocalBackup) ...[
             const Divider(height: 1),
             ListTile(
               leading: const Icon(Icons.devices_outlined),
@@ -400,19 +517,25 @@ class _VaultSettingsState extends State<VaultSettings> {
             ),
           ],
         ]),
-      if (!isWindowsDesktop)
+      if (!usesLocalBackup)
         group('同步', [
           SwitchListTile(
             key: const ValueKey('icloud-sync-toggle'),
             secondary: const Icon(Icons.cloud_outlined),
             title: const Text('iCloud 同步'),
             value: widget.cloudEnabled,
-            subtitle: const Text('在 iPhone 和 Mac 之间同步加密保险箱'),
-            onChanged: busy || widget.syncing
+            subtitle: Text(
+              widget.vault.workerEnabled
+                  ? '请先断开 Cloudflare 同步'
+                  : '在 iPhone 和 Mac 之间同步加密保险箱',
+            ),
+            onChanged: busy || widget.syncing || widget.vault.workerEnabled
                 ? null
                 : (v) => _run(() => widget.onToggleCloud(v)),
           ),
-          if (!widget.cloudEnabled && widget.syncMessage.isNotEmpty)
+          if (!widget.cloudEnabled &&
+              !widget.vault.workerEnabled &&
+              widget.syncMessage.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
               child: Text(
@@ -451,12 +574,13 @@ class _VaultSettingsState extends State<VaultSettings> {
               ),
           ],
         ]),
+      if (widget.onConfigureWorker != null) _workerSettings(),
       group('加密备份', [
         ListTile(
           leading: const Icon(Icons.add_to_drive_outlined),
           title: const Text('创建加密备份'),
           subtitle: Text(
-            isWindowsDesktop ? '将加密快照另存为 .vbackup 文件' : '将当前保险箱的加密快照保存到 iCloud',
+            usesLocalBackup ? '将加密快照另存为 .vbackup 文件' : '将当前保险箱的加密快照保存到 iCloud',
           ),
           onTap: busy ? null : () => _run(_create),
         ),
@@ -465,7 +589,7 @@ class _VaultSettingsState extends State<VaultSettings> {
           leading: const Icon(Icons.restore_rounded),
           title: const Text('浏览并恢复备份'),
           subtitle: Text(
-            isWindowsDesktop
+            usesLocalBackup
                 ? '从 .vbackup 文件恢复账户、备忘录或整个保险箱'
                 : '从 iCloud 备份恢复账户、备忘录或整个保险箱',
           ),
@@ -506,7 +630,7 @@ class _VaultSettingsState extends State<VaultSettings> {
             ),
             const Divider(height: 1),
           ],
-          if (!isWindowsDesktop) ...[
+          if (!usesLocalBackup) ...[
             ListTile(
               leading: const Icon(Icons.cloud_upload_outlined),
               title: const Text('七牛云备份'),
