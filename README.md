@@ -21,6 +21,16 @@
 | 系统自动填充、到期小组件、应用隐藏 | ✓ | — | — | [需系统支持和授权](#android-手机功能) |
 | 设置中的备份与恢复 | iCloud | iCloud | 本地 .vbackup 文件 | 本地 .vbackup 文件 |
 
+## 商店版与 TestFlight
+
+自 2026 年 12 月 24 日起，秘箱的 iPhone 和 Mac 商店版、TestFlight 测试包统一使用本仓库 `main` 的开源代码。开源版不含好友聊天、聊天推送或订阅门槛。AI 助手和七牛云备份可自行配置。项目不再单独维护旧商店版。
+
+GitHub Actions 生成的 iPhone 包未签名，Mac 包使用临时签名。商店分发时需在本地配置已注册的应用标识、团队、生产 iCloud 容器和匹配的描述文件。请勿把签名材料提交到仓库。Fork 后请使用自己的 Apple 开发者账户和应用标识。
+
+iPhone 的应用隐藏需要 [Family Controls 分发授权](https://developer.apple.com/documentation/familycontrols/requesting-the-family-controls-entitlement)。本次 `1.18.0 (61)` 分发包未包含应用隐藏，保留自动填充与到期小组件。源码中保留应用隐藏实现，Android 的工作资料功能不受影响。
+
+[商店归档与验证](docs/开发文档.md#商店归档与验证) · [Apple 构建上传说明](https://developer.apple.com/help/app-store-connect/manage-builds/upload-builds/)
+
 ## 快速开始
 
 在 macOS 安装 Flutter 和 Xcode 后，在解压或克隆得到的项目根目录运行以下命令。
