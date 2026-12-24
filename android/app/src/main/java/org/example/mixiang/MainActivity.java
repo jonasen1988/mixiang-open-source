@@ -82,6 +82,11 @@ public final class MainActivity extends FlutterFragmentActivity {
     }
 
     private void autofill(MethodCall call, MethodChannel.Result result) {
+        if ("supported".equals(call.method)) {
+            result.success(Build.VERSION.SDK_INT >= 26 &&
+                    getPackageManager().hasSystemFeature("android.software.autofill"));
+            return;
+        }
         if ("openSettings".equals(call.method)) {
             try {
                 if (Build.VERSION.SDK_INT < 26) { result.success(false); return; }
@@ -95,7 +100,11 @@ public final class MainActivity extends FlutterFragmentActivity {
             try {
                 AutofillStore store = new AutofillStore(this);
                 if ("clear".equals(call.method)) store.clear();
-                else if ("publish".equals(call.method)) store.save(call.argument("snapshot"));
+                else if ("publish".equals(call.method)) {
+                    if (Build.VERSION.SDK_INT >= 26 && getPackageManager().hasSystemFeature("android.software.autofill")) {
+                        store.save(call.argument("snapshot"));
+                    } else store.clear();
+                }
                 else { result.notImplemented(); return; }
                 result.success(null);
             } catch (Exception ex) { result.error("autofill", "无法更新自动填充。", null); }

@@ -55,6 +55,10 @@ public final class MixiangAutofillService extends AutofillService {
                 if (node.getVisibility() != View.VISIBLE) continue;
                 for (int c = node.getChildCount()-1; c >= 0; c--) stack.push(node.getChildAt(c));
                 String web = node.getWebDomain();
+                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                    String scheme = node.getWebScheme();
+                    if (scheme != null && !"https".equalsIgnoreCase(scheme)) return null;
+                }
                 if (web != null && !web.isEmpty()) {
                     if (!web.matches("[A-Za-z0-9.-]{1,253}") ||
                         (domain != null && !domain.equalsIgnoreCase(web))) return null;

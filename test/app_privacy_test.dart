@@ -270,6 +270,17 @@ void main() {
     expect(find.text('选择应用'), findsNothing);
   });
 
+  testWidgets('Android 工作资料不可用时解释委派限制，不提供越权入口', (tester) async {
+    status = {...off, 'android': true, 'canProvision': false};
+    await open(tester);
+    expect(find.textContaining('Android 8 及以上'), findsOneWidget);
+    expect(find.textContaining('当前设备或策略不允许'), findsOneWidget);
+    expect(find.text('了解如何创建工作资料'), findsNothing);
+    expect(find.text('启用应用隐藏'), findsNothing);
+    await tap(tester, '重新检查授权');
+    expect(calls, ['status', 'status']);
+  });
+
   testWidgets('Android 委派授权后明确选择、隐藏和恢复应用，撤销授权后禁止继续', (tester) async {
     status = {...on, 'android': true, 'role': 'delegate'};
     final messenger =

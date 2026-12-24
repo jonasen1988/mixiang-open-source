@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter/services.dart';
 
 import '../vault/vault.dart';
@@ -14,14 +16,22 @@ String displayExpiry(DateTime date, {required bool dateOnly}) {
 }
 
 class VaultReminders {
-  static List<Map<String, Object>> entriesFor(Iterable<VaultAccount> accounts) {
+  static List<Map<String, Object>> entriesFor(
+    Iterable<VaultAccount> accounts, {
+    bool includeLocalDays = false,
+  }) {
     final entries = <Map<String, Object>>[];
     void add(String id, DateTime? date, bool dateOnly) {
       if (date == null) return;
       final when = dateOnly
           ? DateTime(date.year, date.month, date.day + 1, 9)
           : date;
-      entries.add({'id': id, 'time': when.millisecondsSinceEpoch});
+      entries.add({
+        'id': id,
+        'time': when.millisecondsSinceEpoch,
+        if (includeLocalDays && dateOnly)
+          'localDay': displayExpiry(when, dateOnly: true),
+      });
     }
 
     for (final account in accounts) {
@@ -48,6 +58,8 @@ class VaultReminders {
           'id': '$id.advance',
           'time': when.millisecondsSinceEpoch,
           'advance': true,
+          if (includeLocalDays && asset.expiryDateOnly)
+            'localDay': displayExpiry(when, dateOnly: true),
         });
       }
     }
@@ -58,7 +70,7 @@ class VaultReminders {
     Iterable<VaultAccount> accounts, {
     bool requestPermission = false,
   }) async {
-    final entries = entriesFor(accounts);
+    final entries = entriesFor(accounts, includeLocalDays: Platform.isAndroid);
     return await accountChannel.invokeMethod<String>('reconcile', {
           'entries': entries,
           'requestPermission': requestPermission && entries.isNotEmpty,

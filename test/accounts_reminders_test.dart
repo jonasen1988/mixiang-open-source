@@ -5,6 +5,27 @@ import 'package:keyfolio/vault/vault.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  test('Android 全天提醒保留本地日历日期，精确时间保留时间戳', () {
+    final dates = VaultReminders.entriesFor([
+      VaultAccount(
+        id: 'example',
+        expiresAt: DateTime.utc(2030, 1, 1, 8),
+        expiryDateOnly: false,
+        assets: [
+          VaultAsset(
+            id: 'renewal',
+            name: '示例',
+            expiresAt: DateTime(2028, 2, 29),
+            advanceReminder: AssetAdvanceReminder.oneDay,
+          ),
+        ],
+      ),
+    ], includeLocalDays: true);
+    expect(dates[0].containsKey('localDay'), isFalse);
+    expect(dates[1]['localDay'], '2028-03-01');
+    expect(dates[2]['localDay'], '2028-02-28');
+    expect(dates[2]['advance'], isTrue);
+  });
   test('资产可独立提前提醒，使用本地日历天且保留原到期通知', () {
     final date = DateTime(2030, 3, 12);
     final exact = DateTime(2030, 1, 1, 15, 45);

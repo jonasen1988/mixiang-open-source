@@ -66,15 +66,8 @@ public final class ExpiryAlarms extends BroadcastReceiver {
     void handle(Activity activity, MethodCall call, MethodChannel.Result result) {
         if ("reconcile".equals(call.method)) {
             List<Map<String, Object>> entries = call.argument("entries");
-            long now = System.currentTimeMillis();
-            JSONArray schedule = new JSONArray();
-            if (entries != null) for (Map<String, Object> entry : entries) {
-                long at = ((Number)entry.get("time")).longValue();
-                if (at > now) schedule.put(Boolean.TRUE.equals(entry.get("advance")) ? -at : at);
-            }
-            prefs(activity).edit().putString("times", schedule.toString()).apply();
-            dispatch(activity);
-            if (waiting == null && schedule.length() > 0 && Build.VERSION.SDK_INT >= 33
+            boolean scheduled = dispatch(activity, ExpirySchedule.encode(entries));
+            if (waiting == null && scheduled && Build.VERSION.SDK_INT >= 33
                     && Boolean.TRUE.equals(call.argument("requestPermission"))
                     && "notDetermined".equals(permission(activity))) {
                 waiting = result;
@@ -95,43 +88,30 @@ public final class ExpiryAlarms extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context context, Intent intent) {
-        dispatch(context);
+        dispatch(context, null);
         ExpiryWidget.updateAll(context);
     }
 
-    private static void dispatch(Context c) {
+    private static boolean dispatch(Context c, JSONArray replacement) {
         AlarmManager am = c.getSystemService(AlarmManager.class);
         PendingIntent alarm = PendingIntent.getBroadcast(c, 11, new Intent(c, ExpiryAlarms.class),
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        JSONArray entries;
-        try { entries = new JSONArray(prefs(c).getString("times", "[]")); }
-        catch (Exception ex) { entries = new JSONArray(); }
-        long next = Long.MAX_VALUE, now = System.currentTimeMillis();
-        int due = 0, upcoming = 0;
-        JSONArray remaining = new JSONArray();
-        for (int i = 0; i < entries.length(); i++) {
-            long entry = entries.optLong(i, 0);
-            long time = Math.abs(entry);
-            if (time > now) {
-                next = Math.min(time, next);
-                remaining.put(entry);
-            } else if (time > now - 86400000L) {
-                if (entry < 0) upcoming++; else due++;
-            }
-        }
-        if (remaining.length() != entries.length()) {
-            prefs(c).edit().putString("times", remaining.toString()).apply();
-        }
-        if (next == Long.MAX_VALUE) am.cancel(alarm);
-        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm);
-        if ((due + upcoming) == 0 || !"authorized".equals(permission(c))) return;
+        String saved = prefs(c).getString("times", "[]");
+        ExpirySchedule schedule = new ExpirySchedule(saved, replacement, System.currentTimeMillis());
+        String remaining = schedule.remaining.toString();
+        if (!remaining.equals(saved)) prefs(c).edit().putString("times", remaining).apply();
+        boolean scheduled = schedule.next != Long.MAX_VALUE;
+        if (scheduled) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, schedule.next, alarm);
+        else am.cancel(alarm);
+        if (schedule.due == 0 || !"authorized".equals(permission(c))) return scheduled;
         Notification.Builder builder = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(c, CHANNEL) : new Notification.Builder(c);
         Notification notice = builder.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
                 .setContentTitle("秘箱 · 到期提醒")
-                .setContentText("有 " + (due + upcoming) + " 项已到期或即将到期，请解锁查看")
+                .setContentText("有 " + schedule.due + " 项已到期或即将到期，请解锁查看")
                 .setContentIntent(open(c)).setAutoCancel(true)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).build();
         try { manager(c).notify(201, notice); } catch (SecurityException ignored) { }
+        return scheduled;
     }
 }

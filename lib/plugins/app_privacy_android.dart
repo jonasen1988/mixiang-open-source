@@ -64,7 +64,8 @@ class _AndroidPolicyControls extends StatelessWidget {
           Text(
             state.hidden
                 ? '需要恢复管理授权后才能恢复显示。请联系管理员，切勿清除秘箱数据。'
-                : '若已有工作资料，请打开带公文包标记的秘箱，或请管理员为本应用委派软件包访问权限。',
+                : '若已有由秘箱管理的工作资料，请打开带公文包标记的秘箱。'
+                      '若由其他应用管理，Android 8 及以上可请管理员向该资料内的秘箱委派软件包访问权限。',
           ),
           if (state.canProvision && !state.hidden) ...[
             const SizedBox(height: 12),
@@ -78,7 +79,8 @@ class _AndroidPolicyControls extends StatelessWidget {
                 'Android 将创建独立的工作资料，并将秘箱设为该资料的管理员。'
                 '请仅在你有权管理的设备上操作。系统会说明权限并再次征求同意。\n\n'
                 '完成后，打开带公文包标记的秘箱，创建或同步保险箱，再输入 /privacy 设置本资料的开启密码。'
-                '只可选择安装在工作资料中的应用。删除工作资料会清除其中的应用及本地数据。',
+                '请在工作资料中单独安装要管理的应用，个人空间中的应用不会移入。'
+                '删除工作资料会清除其中的应用及本地数据。',
               ),
               const SizedBox(height: 8),
               FilledButton(

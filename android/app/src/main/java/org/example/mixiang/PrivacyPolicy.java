@@ -37,8 +37,7 @@ final class PrivacyPolicy {
             role = "profile";
         } else if (policy != null && policy.isDeviceOwnerApp(app) && policy.isAdminActive(receiver)) {
             role = "device";
-        } else if (policy != null && Build.VERSION.SDK_INT >= 26
-                && policy.getDelegatedScopes(null, app).contains(DevicePolicyManager.DELEGATION_PACKAGE_ACCESS)) {
+        } else if (hasPackageAccess(app)) {
             role = "delegate";
         } else {
             role = "";
@@ -50,9 +49,21 @@ final class PrivacyPolicy {
         return !role.isEmpty();
     }
 
+    private boolean hasPackageAccess(String app) {
+        if (policy == null || Build.VERSION.SDK_INT < 26) return false;
+        try {
+            return policy.getDelegatedScopes(null, app)
+                    .contains(DevicePolicyManager.DELEGATION_PACKAGE_ACCESS);
+        } catch (SecurityException denied) {
+            return false;
+        }
+    }
+
     Intent provisionIntent() {
+        // UserManager.isManagedProfile() is public only from Android 11.
+        // On earlier releases isProvisioningAllowed() checks the caller's user.
         if (authorized() || policy == null
-                || activity.getSystemService(UserManager.class).isManagedProfile()
+                || (Build.VERSION.SDK_INT >= 30 && activity.getSystemService(UserManager.class).isManagedProfile())
                 || !activity.getPackageManager().hasSystemFeature(PackageManager.FEATURE_MANAGED_USERS)
                 || !policy.isProvisioningAllowed(DevicePolicyManager.ACTION_PROVISION_MANAGED_PROFILE)) {
             return null;

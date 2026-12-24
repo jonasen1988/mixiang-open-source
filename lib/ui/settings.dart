@@ -61,6 +61,11 @@ class VaultSettings extends StatefulWidget {
 class _VaultSettingsState extends State<VaultSettings> {
   static const _autoFillChannel = OptionalMethodChannel('vault/autofill');
   Future<void> _openAutoFill() async {
+    if (isAndroidDevice &&
+        await _autoFillChannel.invokeMethod<bool>('supported') != true) {
+      throw const VaultException('需要 Android 8 或更高版本，并且设备须支持系统自动填充。');
+    }
+    if (!mounted) return;
     await widget.vault.refreshAutoFill();
     if (!mounted) return;
     final error = widget.vault.autoFillError;

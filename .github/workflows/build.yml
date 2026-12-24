@@ -86,6 +86,10 @@ jobs:
           dart analyze lib test integration_test server/cloudflare-sync/test
           flutter test --no-pub --concurrency=4 --reporter expanded
 
+      - name: 验证 Android 自动填充数据兼容性与到期通知
+        if: matrix.target == 'Tests'
+        run: bash scripts/android_contracts.sh
+
       - name: 验证四个客户端通过本地 Worker 同步
         if: matrix.target == 'Tests'
         env:

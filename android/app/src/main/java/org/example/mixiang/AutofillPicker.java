@@ -135,7 +135,7 @@ public final class AutofillPicker extends FragmentActivity {
         list.removeAllViews();
         text("选择要填写的账户", 22);
         text(target(), 15);
-        text("秘箱无法核实应用与网站的归属。请确认这是你信任的应用和登录页面。", 15);
+        text("应用签名及其与网站的关联未经验证。请确认这是你信任的应用和登录页面。", 15);
         button("取消", v -> finish());
         int matches = 0;
         for (int i = 0; i < accounts.length(); i++) {
@@ -149,7 +149,7 @@ public final class AutofillPicker extends FragmentActivity {
                 confirm = new AlertDialog.Builder(this)
                         .setTitle("确认填写到该应用？")
                         .setMessage(target() + "\n\n" + label +
-                            "\n\n应用和网站的关联未经验证。确认后应用可获得所选账户的密码。")
+                            "\n\n应用签名及其与网站的关联未经验证。确认后应用可获得所选账户的密码。")
                         .setNegativeButton("取消", null)
                         .setPositiveButton("确认填写", (dialog, which) -> deliver(item)).create();
                 confirm.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);

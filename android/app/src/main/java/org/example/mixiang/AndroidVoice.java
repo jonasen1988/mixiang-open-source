@@ -31,6 +31,7 @@ final class AndroidVoice {
     private MethodChannel channel;
     private Session current;
     private boolean requesting;
+    private MethodChannel.Result permissionOnly;
 
     AndroidVoice(Activity activity) {
         this.activity = activity;
@@ -42,6 +43,18 @@ final class AndroidVoice {
     }
 
     private void handle(MethodCall call, MethodChannel.Result result) {
+        if ("recordPermission".equals(call.method)) {
+            if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED) {
+                result.success(true);
+            } else if (requesting || current != null) {
+                result.error("voice_busy", "请先结束当前语音操作。", null);
+            } else {
+                permissionOnly = result;
+                requestMicrophone();
+            }
+            return;
+        }
         String token = call.argument("token");
         if (token == null || token.isEmpty()) {
             result.error("voice_invalid", "语音请求无效。", null);
@@ -82,13 +95,20 @@ final class AndroidVoice {
                 == PackageManager.PERMISSION_GRANTED) {
             current.start();
         } else {
-            requesting = true;
-            try {
-                activity.requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, PERMISSION);
-            } catch (RuntimeException ex) {
-                requesting = false;
-                current.fail("无法请求麦克风权限，请在系统设置中开启。");
-            }
+            requestMicrophone();
+        }
+    }
+
+    private void requestMicrophone() {
+        requesting = true;
+        try {
+            activity.requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, PERMISSION);
+        } catch (RuntimeException ex) {
+            requesting = false;
+            if (permissionOnly != null) {
+                permissionOnly.success(false);
+                permissionOnly = null;
+            } else if (current != null) current.fail("无法请求麦克风权限，请在系统设置中开启。");
         }
     }
 
@@ -96,9 +116,13 @@ final class AndroidVoice {
         if (code != PERMISSION) return false;
         if (!requesting) return true;
         requesting = false;
-        if (current != null) {
-            if (activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                    == PackageManager.PERMISSION_GRANTED) current.start();
+        boolean granted = activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                    == PackageManager.PERMISSION_GRANTED;
+        if (permissionOnly != null) {
+            permissionOnly.success(granted);
+            permissionOnly = null;
+        } else if (current != null) {
+            if (granted) current.start();
             else current.fail("请在系统设置中允许访问麦克风。");
         }
         return true;
@@ -110,6 +134,10 @@ final class AndroidVoice {
 
     void dispose() {
         if (current != null) current.cancel();
+        if (permissionOnly != null) {
+            permissionOnly.success(false);
+            permissionOnly = null;
+        }
         if (channel != null) channel.setMethodCallHandler(null);
     }
 
