@@ -289,13 +289,13 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
   }
 
   void _autoSync() {
-    if (!mounted || !vault.unlocked) return;
+    if (!mounted || !vault.unlocked || widget.locking) return;
     if (vault.workerEnabled) {
       if (!foreground || workerPaused || workerRetry?.isActive == true) return;
     } else if (!cloudEnabled || differentVault) {
       return;
     }
-    unawaited(_sync());
+    unawaited(_sync(poll: true));
   }
 
   void _resetWorkerRetry() {
@@ -334,13 +334,13 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
   void _finishSync() {
     if (!mounted) return;
     setState(() => syncing = false);
-    if (syncAgain && vault.unlocked) {
+    if (syncAgain) {
       syncAgain = false;
-      _queueSync();
+      if (vault.unlocked && !widget.locking) _queueSync();
     }
   }
 
-  Future<void> _sync() async {
+  Future<void> _sync({bool poll = false}) async {
     if (!vault.unlocked || !mounted) return;
     if (vault.workerEnabled ? !foreground : !cloudEnabled) return;
     if (syncing) {
@@ -356,7 +356,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
     try {
       if (worker) {
         workerRetry?.cancel();
-        await vault.syncWorker();
+        await vault.syncWorker(poll: poll);
         _resetWorkerRetry();
         return;
       }
@@ -373,6 +373,7 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
       if (worker) {
         if (!vault.unlocked || !vault.workerEnabled) return;
         final code = e is VaultException ? e.code : null;
+        if (code == 'worker_cancelled' || widget.locking) return;
         workerPaused = const {
           'worker_auth',
           'foreign_vault',
@@ -718,6 +719,11 @@ class _VaultHomeState extends State<VaultHome> with WidgetsBindingObserver {
     final departed = widget.backgroundCount != oldWidget.backgroundCount;
     if (departed || (widget.locking && !oldWidget.locking)) {
       _concealPluginMenus();
+      if (vault.workerEnabled) {
+        pushTimer?.cancel();
+        workerRetry?.cancel();
+        syncAgain = false;
+      }
     }
     if (!widget.locking && (oldWidget.locking || departed) && vault.unlocked) {
       privacyMenu?.restore(vault.navigationVaultId);

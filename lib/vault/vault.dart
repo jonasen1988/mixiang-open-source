@@ -53,6 +53,8 @@ class VaultController extends ChangeNotifier {
   final bool _allowWorkerLoopback;
   _WorkerLink? _worker, _stagedWorker;
   WorkerTransport? _workerTransport;
+  int _workerEpoch = 0;
+  DateTime? _workerVerifiedAt;
   _Disk? _workerSyncedDisk;
   final MethodChannel _bridge;
   final MethodChannel? _autoFill;
@@ -260,7 +262,7 @@ class VaultController extends ChangeNotifier {
     // An incoming cloud vault or snapshot might still be waiting for bytes.
     _importGeneration++;
     _stagedWorker = null;
-    if (!unlocked) _workerTransport?.close();
+    if (!unlocked) cancelWorkerRequest();
     _recoveryQiniu = null;
     _importFromQiniu = false;
     if (!_pendingImport) return;
@@ -719,7 +721,7 @@ class VaultController extends ChangeNotifier {
 
   void lock() {
     _generation++;
-    _workerTransport?.close();
+    cancelWorkerRequest();
     _workerSyncedDisk = null;
     _worker = null;
     if (_stagedWorker != null) cancelPendingImport();
@@ -1292,19 +1294,38 @@ class VaultController extends ChangeNotifier {
   String? get workerEndpoint => unlocked ? _worker?.config.endpoint : null;
   DateTime? get workerLastSync => unlocked ? _worker?.lastSync : null;
 
-  Future<({String? vault, int head})> checkWorker(WorkerConfig config) => _run(
-    (generation) => _withWorker(config, generation, (api) => api.status()),
-  );
-  Future<void> connectWorker(WorkerConfig config) => _run((generation) async {
-    await _syncWorker(config, generation, reconnect: true);
-    notifyListeners();
-  });
-  Future<void> syncWorker() => _run((generation) {
+  // Cancel both the live request and network jobs queued before the lock.
+  // Keep local note saves and other operations in the serial queue intact.
+  void cancelWorkerRequest() {
+    _workerEpoch++;
+    _workerTransport?.close();
+  }
+
+  Future<T> _queueWorker<T>(Future<T> Function(int) operation) {
+    final epoch = _workerEpoch;
+    return _run((generation) {
+      if (epoch != _workerEpoch) {
+        throw const VaultException('本次同步已取消。', code: 'worker_cancelled');
+      }
+      return operation(generation);
+    });
+  }
+
+  Future<({String? vault, int head})> checkWorker(WorkerConfig config) =>
+      _queueWorker(
+        (generation) => _withWorker(config, generation, (api) => api.status()),
+      );
+  Future<void> connectWorker(WorkerConfig config) =>
+      _queueWorker((generation) async {
+        await _syncWorker(config, generation);
+        notifyListeners();
+      });
+  Future<void> syncWorker({bool poll = false}) => _queueWorker((generation) {
     final config = _worker?.config;
     if (config == null) {
       throw const VaultException('请重新配置 Cloudflare 同步。', code: 'worker_auth');
     }
-    return _syncWorker(config, generation);
+    return _syncWorker(config, generation, poll: poll);
   });
   Future<void> disconnectWorker() => _run((generation) async {
     if (!unlocked) throw const VaultException('请先解锁保险箱。');
@@ -1320,7 +1341,7 @@ class VaultController extends ChangeNotifier {
   Future<void> stageWorkerReplacement(WorkerConfig config) =>
       _openWorker(config, replacing: true);
   Future<void> unlockWithWorkerPassword(String password, WorkerConfig config) =>
-      _run((generation) => _unlockWorker(password, config, generation));
+      _queueWorker((generation) => _unlockWorker(password, config, generation));
 
   Future<void> syncFolder() =>
       _run((generation) => _syncFolder(generation, _FileReplica.selected));

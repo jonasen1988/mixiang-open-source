@@ -1,10 +1,11 @@
-// Single-owner prototype. The Worker never receives a vault key or verifies
+// Single-owner service. The Worker never receives a vault key or verifies
 // the vault MAC. Every reader must authenticate the entire graph locally.
 import { DurableObject } from 'cloudflare:workers';
 
 const HASH = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const MAX_BATCH = 4096;
+const PART_SIZE = 512 * 1024;
 const encoder = new TextEncoder();
 const noStore = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const json = (body, status = 200) => Response.json(body, { status, headers: noStore });
@@ -67,6 +68,10 @@ export class VaultIndex extends DurableObject {
       hash TEXT PRIMARY KEY, vault TEXT NOT NULL, slot TEXT NOT NULL,
       parents TEXT NOT NULL, source TEXT, seq INTEGER UNIQUE
     )`);
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS chunks (
+      hash TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL,
+      PRIMARY KEY(hash, part)
+    )`);
     this.sql.exec(`CREATE TABLE IF NOT EXISTS batches (
       head INTEGER PRIMARY KEY, vault TEXT NOT NULL, fingerprint TEXT NOT NULL
     )`);
@@ -85,6 +90,34 @@ export class VaultIndex extends DurableObject {
     return true;
   }
 
+  // Write the pending metadata and all parts in one local transaction.
+  stageLocal(hash, node, raw) {
+    return this.ctx.storage.transactionSync(() => {
+      if (!this.stage(hash, node)) return false;
+      if (this.sql.exec('SELECT 1 FROM chunks WHERE hash = ? LIMIT 1', hash).toArray().length) {
+        return true;
+      }
+      for (let offset = 0; offset < raw.byteLength; offset += PART_SIZE) {
+        this.sql.exec('INSERT INTO chunks(hash, part, bytes) VALUES (?, ?, ?)',
+          hash, offset / PART_SIZE, raw.slice(offset, offset + PART_SIZE));
+      }
+      return true;
+    });
+  }
+
+  readLocal(hash) {
+    if (!this.readable(hash)) return null;
+    const parts = this.sql.exec('SELECT bytes FROM chunks WHERE hash = ? ORDER BY part', hash).toArray();
+    if (!parts.length) throw new Error('missing bytes');
+    const buffer = new Uint8Array(parts.reduce((sum, p) => sum + p.bytes.byteLength, 0));
+    let offset = 0;
+    for (const part of parts) {
+      buffer.set(new Uint8Array(part.bytes), offset);
+      offset += part.bytes.byteLength;
+    }
+    return buffer.buffer;
+  }
+
   readable(hash) {
     return this.sql.exec('SELECT 1 FROM nodes WHERE hash = ? AND seq IS NOT NULL', hash).toArray().length === 1;
   }
@@ -100,7 +133,7 @@ export class VaultIndex extends DurableObject {
   }
 
   publish(vault, base, hashes, fingerprint) {
-    // All R2 writes finished before this call. No await or remote I/O in the
+    // All node writes finished before this call. No await or remote I/O in the
     // visibility transaction. A failed validation leaves every sequence intact.
     return this.ctx.storage.transactionSync(() => {
       const [last] = this.sql.exec('SELECT * FROM batches ORDER BY head DESC LIMIT 1').toArray();
@@ -177,10 +210,17 @@ async function handle(request, env) {
 
   const hash = /^\/v1\/nodes\/([0-9a-f]{64})$/.exec(path)?.[1];
   if (method === 'GET' && hash) {
-    if (!await index.readable(hash)) return error('not_found', 404);
-    const object = await env.NODES.get('v1/' + hash);
-    if (!object) return error('storage_unavailable', 503);
-    return new Response(object.body, {
+    let body;
+    if (env.NODES) {
+      if (!await index.readable(hash)) return error('not_found', 404);
+      const object = await env.NODES.get('v1/' + hash);
+      if (!object) return error('storage_unavailable', 503);
+      body = object.body;
+    } else {
+      body = await index.readLocal(hash);
+      if (body === null) return error('not_found', 404);
+    }
+    return new Response(body, {
       headers: { ...noStore, 'Content-Type': 'application/octet-stream', 'ETag': '"' + hash + '"' },
     });
   }
@@ -189,7 +229,8 @@ async function handle(request, env) {
   if (!staging && !(method === 'POST' && path === '/v1/commit')) return error('not_found', 404);
   const length = Number(request.headers.get('Content-Length'));
   if (!Number.isSafeInteger(length) || length <= 0) return error('length_required', 411);
-  if (length > (staging ? 32 * 1024 * 1024 : 320 * 1024)) return error('too_large', 413);
+  const maxNode = (env.NODES ? 32 : 8) * 1024 * 1024;
+  if (length > (staging ? maxNode : 320 * 1024)) return error('too_large', 413);
   if (request.headers.has('Content-Encoding')) return error('unsupported_encoding', 415);
   const type = request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
   if (type !== (staging ? 'application/octet-stream' : 'application/json')) return error('bad_content_type', 415);
@@ -199,6 +240,10 @@ async function handle(request, env) {
     if (await digest(raw) !== hash) return error('hash_mismatch', 422);
     const node = metadata(parse(raw));
     if (!node) return error('bad_node', 422);
+    if (!env.NODES) {
+      if (!await index.stageLocal(hash, node, raw)) return error('foreign_vault', 409);
+      return json({ hash });
+    }
     const { vault } = await index.head();
     if (vault && vault !== node.vault) return error('foreign_vault', 409);
     await env.NODES.put('v1/' + hash, raw, { onlyIf: { etagDoesNotMatch: '*' }, sha256: hash });

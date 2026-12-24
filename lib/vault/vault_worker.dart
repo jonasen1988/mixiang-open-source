@@ -98,7 +98,7 @@ extension _WorkerSync on VaultController {
 
   Future<void> _openWorker(WorkerConfig config, {required bool replacing}) {
     final attempt = _importGeneration;
-    return _run((generation) async {
+    return _queueWorker((generation) async {
       if (replacing) {
         if (!unlocked || pendingImport) {
           throw const VaultException('请先解锁本机保险箱。');
@@ -190,14 +190,19 @@ extension _WorkerSync on VaultController {
   Future<void> _syncWorker(
     WorkerConfig config,
     int generation, {
-    bool reconnect = false,
+    bool poll = false,
   }) async {
     if (!unlocked || pendingImport) throw const VaultException('请先解锁本机保险箱。');
     final prior = _worker?.config.endpoint == config.endpoint ? _worker : null;
     await _withWorker(config, generation, (api) async {
       // Poll just the head while idle. Any local store operation replaces
       // the _Disk object, forcing a full reconciliation on the next pass.
-      if (!reconnect && prior != null && identical(_workerSyncedDisk, _state)) {
+      if (poll &&
+          prior != null &&
+          identical(_workerSyncedDisk, _state) &&
+          _workerVerifiedAt != null &&
+          DateTime.now().difference(_workerVerifiedAt!).abs() <
+              const Duration(minutes: 5)) {
         final remote = await api.status();
         _checkGeneration(generation);
         if (remote.head == prior.head && remote.vault == _disk.id) {
@@ -253,6 +258,7 @@ extension _WorkerSync on VaultController {
         _checkGeneration(generation);
         _worker = link;
         _workerSyncedDisk = linked;
+        _workerVerifiedAt = link.lastSync;
         return;
       }
     });

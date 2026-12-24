@@ -273,6 +273,9 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
     }
     final session = foregroundSession;
     setState(() => locking = true);
+    // Flushes and navigation persistence share the controller's work queue.
+    // Release any network wait before starting those local operations.
+    widget.vault.cancelWorkerRequest();
     idle?.cancel();
     FocusManager.instance.primaryFocus?.unfocus();
     widget.closeTransientRoutes();
@@ -347,9 +350,11 @@ class _VaultGateState extends State<VaultGate> with WidgetsBindingObserver {
         isAndroidDevice &&
         AndroidVaultServices.pickingBackup &&
         !authenticating;
-    if ((importingBackup && !picking && !vault.hasVault) ||
-        openingWorker ||
-        vault.pendingWorkerImport) {
+    if (openingWorker || vault.pendingWorkerImport) {
+      recovering = false;
+      error = null;
+      vault.cancelPendingImport();
+    } else if (importingBackup && !picking && !vault.hasVault) {
       vault.cancelPendingImport();
     }
     setState(() {

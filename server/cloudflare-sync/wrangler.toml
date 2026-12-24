@@ -4,10 +4,11 @@ compatibility_date = "2025-10-01"
 workers_dev = false
 preview_urls = false
 
-# Use a dedicated private bucket per deployment. Never expose it via r2.dev.
-[[r2_buckets]]
-binding = "NODES"
-bucket_name = "mixiang-sync-nodes"
+# Default: encrypted chunks in SQLite. For private R2 on a NEW deployment
+# uncomment all three lines. Keep an existing deployment's bindings unchanged.
+# [[r2_buckets]]
+# binding = "NODES"
+# bucket_name = "mixiang-sync-nodes"
 
 [[durable_objects.bindings]]
 name = "INDEX"

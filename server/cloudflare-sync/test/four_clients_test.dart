@@ -6,82 +6,65 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:keyfolio/vault/vault.dart';
 
-// Test adapter only. Keep the app's Dart key derivation, local storage, node
-// serialization and conflict handling. Replace only the selected-folder I/O.
-class _WorkerReplica extends WindowsVaultServices {
-  _WorkerReplica(Directory directory, this.origin, this.token)
-    : super(dataDirectory: directory);
+Matcher _error(String code) =>
+    throwsA(isA<VaultException>().having((e) => e.code, 'code', code));
 
-  final Uri origin;
-  final String token;
-  final http = HttpClient()..findProxy = (_) => 'DIRECT';
-  int base = 0;
-  bool disconnectBeforeCommit = false;
-
-  Future<String> request(String method, String path, [String? body]) async {
-    final req = await http.openUrl(method, origin.resolve('/v1/$path'));
-    req.followRedirects = false;
-    req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
-    if (body != null) {
-      final bytes = utf8.encode(body);
-      req.headers.set(
-        HttpHeaders.contentTypeHeader,
-        method == 'PUT' ? 'application/octet-stream' : 'application/json',
-      );
-      req.contentLength = bytes.length;
-      req.add(bytes);
+// Forward the real requests to the loopback Worker but break the connection
+// after all PUTs, before the commit reaches the Worker. Neither the device nor
+// any other reader should consider those staged revisions published.
+Future<void> _interruptCommit(
+  VaultController device,
+  WorkerConfig config,
+) async {
+  final proxy = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final client = HttpClient()..findProxy = (_) => 'DIRECT';
+  final origin = Uri.parse(config.endpoint);
+  var staged = 0;
+  var interrupted = false;
+  proxy.listen((request) async {
+    if (request.uri.path == '/v1/commit') {
+      interrupted = true;
+      await request.drain<void>();
+      (await request.response.detachSocket(writeHeaders: false)).destroy();
+      return;
     }
-    final response = await req.close();
-    final result = await response.transform(utf8.decoder).join();
-    if (response.statusCode ~/ 100 != 2) {
-      fail('$method $path returned HTTP ${response.statusCode}');
-    }
-    return result;
-  }
-
-  Future<Map<String, String>> read() async {
-    base = jsonDecode(await request('GET', 'head'))['head'] as int;
-    final files = <String, String>{};
-    for (var after = 0; after < base;) {
-      final page = jsonDecode(
-        await request('GET', 'changes?after=$after&through=$base&limit=3'),
-      );
-      expect(page['through'], base);
-      for (final hash in (page['hashes'] as List).cast<String>()) {
-        expect(hash, matches(r'^[a-f0-9]{64}$'));
-        files[hash] = await request('GET', 'nodes/$hash');
-      }
-      final next = page['next'] as int? ?? base;
-      expect(next, inInclusiveRange(after + 1, base));
-      after = next;
-    }
-    return files;
-  }
-
-  @override
-  Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
-    if (method == 'folderRead') return await read() as T;
-    if (method != 'folderWrite') {
-      return super.invokeMethod<T>(method, arguments);
-    }
-    final files = (arguments['entries'] as Map).cast<String, String>();
-    for (final file in files.entries) {
-      await request('PUT', 'nodes/${file.key}', file.value);
-    }
-    if (disconnectBeforeCommit) {
-      disconnectBeforeCommit = false;
-      throw const SocketException('simulated disconnect before commit');
-    }
-    await request(
-      'POST',
-      'commit',
-      jsonEncode({
-        'base': base,
-        'vault': jsonDecode(files.values.first)[1],
-        'hashes': files.keys.toList(),
-      }),
+    final upstream = await client.openUrl(
+      request.method,
+      origin.replace(path: request.uri.path, query: request.uri.query),
     );
-    return null;
+    upstream.followRedirects = false;
+    upstream.headers.set(
+      HttpHeaders.authorizationHeader,
+      request.headers.value(HttpHeaders.authorizationHeader)!,
+    );
+    if (request.method == 'PUT') {
+      upstream.headers.contentType = ContentType.binary;
+      upstream.contentLength = request.contentLength;
+      await upstream.addStream(request);
+      staged++;
+    }
+    final result = await upstream.close();
+    request.response.statusCode = result.statusCode;
+    request.response.headers.contentType = result.headers.contentType;
+    await result.pipe(request.response);
+  });
+  try {
+    await expectLater(
+      device.connectWorker(
+        WorkerConfig(
+          endpoint: 'http://127.0.0.1:${proxy.port}',
+          token: config.token,
+          allowLoopback: true,
+        ),
+      ),
+      _error('worker_network'),
+    );
+    expect(staged, greaterThan(0));
+    expect(interrupted, isTrue);
+    expect(device.workerEnabled, isFalse);
+  } finally {
+    client.close(force: true);
+    await proxy.close(force: true);
   }
 }
 
@@ -98,30 +81,62 @@ void main() {
       expect(origin.userInfo, isEmpty);
       expect(tokens!.length, 4);
       expect(tokens.toSet().length, 4);
-      expect(tokens.every(RegExp(r'^[a-fA-F0-9]{64}$').hasMatch), isTrue);
+      final configs = [
+        for (final token in tokens)
+          WorkerConfig(endpoint: url, token: token, allowLoopback: true),
+      ];
+      final unauthorized = WorkerConfig(
+        endpoint: url,
+        token: '0' * 64,
+        allowLoopback: true,
+      );
+      final reader = WorkerTransport(configs.last);
+      addTearDown(reader.close);
       final dir = await Directory.systemTemp.createTemp('mixiang-four-');
       addTearDown(() => dir.delete(recursive: true));
-      final devices = <VaultController>[];
-      final replicas = <_WorkerReplica>[];
-      for (var i = 0; i < 4; i++) {
-        final replica = _WorkerReplica(
-          Directory('${dir.path}/$i'),
-          origin,
-          tokens[i],
+      Future<VaultController> start(String name) async {
+        final device = VaultController(
+          channel: WindowsVaultServices(
+            dataDirectory: Directory('${dir.path}/$name'),
+          ),
+          allowWorkerLoopback: true,
         );
-        addTearDown(() => replica.http.close(force: true));
-        replicas.add(replica);
-        final device = VaultController(channel: replica);
         addTearDown(device.dispose);
         await device.initialize();
-        devices.add(device);
+        return device;
       }
+
+      final devices = [for (var i = 0; i < 4; i++) await start('$i')];
       final [first, second, third, fourth] = devices;
       const master = 'test-only-master';
+      const reset = 'reset-on-fourth';
       final random = Random.secure();
       final recovery = base64Url
           .encode(List.generate(32, (_) => random.nextInt(256)))
           .substring(0, 43);
+      void verifyEncrypted(String data) {
+        // Keep credentials and raw file contents out of test diagnostics.
+        for (final secret in [
+          ...tokens,
+          url,
+          master,
+          reset,
+          recovery,
+          'demo@example.invalid',
+          '跨分片测试',
+          'offline-B',
+          'offline-C',
+        ]) {
+          expect(data.contains(secret), isFalse);
+        }
+      }
+
+      Future<void> verifyDisk() async {
+        await for (final entry in dir.list(recursive: true)) {
+          if (entry is File) verifyEncrypted(await entry.readAsString());
+        }
+      }
+
       expect(await first.setup(master, recoveryCode: recovery), recovery);
       final platform = VaultPlatform(id: VaultPlatform.newId(), name: '测试平台');
       final id = VaultAccount.newId();
@@ -149,38 +164,86 @@ void main() {
           voiceClips: [clip],
         ),
       );
-      replicas.first.disconnectBeforeCommit = true;
-      await expectLater(first.syncFolder(), throwsA(isA<SocketException>()));
-      expect(await replicas.last.read(), isEmpty);
+
+      await expectLater(
+        first.connectWorker(unauthorized),
+        _error('worker_auth'),
+      );
+      expect(first.workerEnabled, isFalse);
+      await _interruptCommit(first, configs.first);
+      expect((await reader.read(local: const {})).files, isEmpty);
       expect(first.accounts.single.password, 'initial');
-      await first.syncFolder();
-      final published = await replicas.last.read();
-      expect(published.length, greaterThan(3));
-      for (final secret in [
-        master,
-        recovery,
-        'demo@example.invalid',
-        '跨分片测试',
-      ]) {
-        expect(published.values.join(), isNot(contains(secret)));
-      }
-      for (final peer in devices.skip(1)) {
-        await peer.bootstrapFromFolder();
+      await first.connectWorker(configs.first);
+      expect(first.workerEndpoint, url);
+      expect(first.workerLastSync, isNotNull);
+      final published = await reader.read(local: const {});
+      expect(published.head, greaterThan(3));
+      expect(published.vault, first.navigationVaultId);
+      verifyEncrypted(published.files.values.join());
+      await verifyDisk();
+
+      await expectLater(
+        second.bootstrapFromWorker(unauthorized),
+        _error('worker_auth'),
+      );
+      expect(second.hasVault, isFalse);
+      for (var i = 1; i < devices.length; i++) {
+        final peer = devices[i];
+        await peer.bootstrapFromWorker(configs[i]);
+        expect(peer.pendingWorkerImport, isTrue);
         expect(peer.accounts, isEmpty);
+        expect(peer.workerEndpoint, isNull);
+        if (peer == second) {
+          await expectLater(
+            peer.unlock('wrong-password'),
+            throwsA(isA<VaultException>()),
+          );
+          expect(peer.pendingWorkerImport, isTrue);
+          expect(peer.unlocked, isFalse);
+          expect(await peer.localDirectory.list().isEmpty, isTrue);
+        }
         await peer.unlock(master);
+        expect(peer.pendingWorkerImport, isFalse);
+        expect(peer.workerEndpoint, url);
         expect(peer.accounts.single.password, 'initial');
         expect(peer.notes.single.voiceClips.single.bytes, clip.bytes);
       }
+      await verifyDisk();
 
-      // Both edits were authored before either peer saw the other's edit.
+      first.lock();
+      expect(first.workerEndpoint, isNull);
+      expect(first.canUnlockWithWorkerPassword, isTrue);
+      await first.unlock(master);
+      expect(first.workerEndpoint, url);
+      await first.syncWorker();
+      expect((await reader.status()).head, published.head);
+
+      // A local vault stays intact if switching vaults is cancelled.
+      final other = await start('replacement');
+      await other.setup('local-only-password');
+      final originalId = other.navigationVaultId;
+      await expectLater(
+        other.connectWorker(configs.last),
+        _error('foreign_vault'),
+      );
+      await other.stageWorkerReplacement(configs.last);
+      expect(other.pendingWorkerImport, isTrue);
+      expect(other.hasStagedReplacement, isTrue);
+      other.cancelPendingImport();
+      expect(other.pendingImport, isFalse);
+      await other.unlock('local-only-password');
+      expect(other.navigationVaultId, originalId);
+      expect(other.workerEnabled, isFalse);
+      other.lock();
+
+      // Concurrent offline edits must converge to one original and one copy.
       await second.saveAccount(account('offline-B'));
       await third.saveAccount(account('offline-C'));
-      await second.syncFolder();
-      await third.syncFolder();
-      await fourth.syncFolder();
+      await Future.wait([second.syncWorker(), third.syncWorker()]);
+      await fourth.syncWorker();
       final copy = fourth.accounts.singleWhere((a) => a.id != id);
       for (final device in devices) {
-        await device.syncFolder();
+        await device.syncWorker();
         expect(
           device.accounts.map((a) => a.id),
           unorderedEquals([id, copy.id]),
@@ -191,24 +254,50 @@ void main() {
         );
       }
       await fourth.deleteAccount(copy.id);
-      await fourth.syncFolder();
+      await fourth.syncWorker();
       for (final device in devices) {
-        await device.syncFolder();
+        await device.syncWorker();
         expect(device.accounts.single.id, id);
       }
-      fourth.lock();
-      await fourth.recover(recovery, 'reset-on-fourth');
-      await fourth.syncFolder();
-      await first.syncFolder();
+
       first.lock();
-      await first.unlock('reset-on-fourth');
+      fourth.lock();
+      await fourth.recover(recovery, reset);
+      await fourth.syncWorker();
+      await expectLater(
+        first.unlockWithWorkerPassword(master, configs.first),
+        throwsA(isA<VaultException>()),
+      );
+      expect(first.unlocked, isFalse);
+      await first.unlockWithWorkerPassword(reset, configs.first);
+      await first.syncWorker();
       expect(first.accounts.single.id, id);
       expect(first.notes.single.voiceClips.single.bytes, clip.bytes);
-      final updated = (await replicas.last.read()).values.join();
-      expect(updated, isNot(contains(recovery)));
-      expect(updated, isNot(contains('reset-on-fourth')));
+      await second.syncWorker();
+      second.lock();
+      final restarted = await start('1');
+      expect(restarted.canUnlockWithWorkerPassword, isTrue);
+      await restarted.unlock(reset);
+      expect(restarted.workerEndpoint, url);
+      await restarted.syncWorker();
+      final beforeDisconnect = await reader.status();
+      await verifyDisk();
+      await restarted.disconnectWorker();
+      expect(restarted.workerEnabled, isFalse);
+      restarted.lock();
+      final disconnected = await start('1');
+      expect(disconnected.canUnlockWithWorkerPassword, isFalse);
+      await disconnected.unlock(reset);
+      expect(disconnected.accounts.single.id, id);
+      await expectLater(disconnected.syncWorker(), _error('worker_auth'));
+      expect(await reader.status(), beforeDisconnect);
+      await disconnected.connectWorker(configs[1]);
+      expect(disconnected.workerEndpoint, url);
+      final updated = await reader.read(local: const {});
+      verifyEncrypted(updated.files.values.join());
+      await verifyDisk();
     },
-    timeout: const Timeout(Duration(minutes: 2)),
+    timeout: const Timeout(Duration(minutes: 5)),
     skip: url == null && tokens == null
         ? 'Requires a fresh local Worker'
         : false,

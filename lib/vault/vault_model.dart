@@ -449,7 +449,9 @@ class _Disk {
       recoveryArchive: data['recoveryArchive'] as String?,
       pendingSnapshot: data['pendingSnapshot'] as String?,
       documentsIdentity: data['documentsIdentity'] as String?,
-      workerEnvelope: data['workerEnvelope'] as String?,
+      workerEnvelope: data['workerEnvelope'] is String
+          ? data['workerEnvelope'] as String
+          : null,
       fileSources:
           (data['fileSources'] as List?)?.cast<String>().toSet() ??
           ((data['folderNodes'] as Map?)?.isNotEmpty == true

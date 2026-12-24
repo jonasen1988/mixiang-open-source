@@ -233,6 +233,7 @@ class _VaultSettingsState extends State<VaultSettings> {
   Widget _workerSettings() {
     final vault = widget.vault;
     final enabled = vault.workerEnabled;
+    final endpoint = vault.workerEndpoint;
     final last = vault.workerLastSync;
     final disabled = busy || widget.syncing || widget.cloudEnabled;
     return group('跨平台同步', [
@@ -244,7 +245,7 @@ class _VaultSettingsState extends State<VaultSettings> {
           widget.cloudEnabled
               ? '请先关闭 iCloud 同步'
               : enabled
-              ? '${vault.workerEndpoint}\n点击更新连接信息'
+              ? (endpoint == null ? '请重新配置连接' : '$endpoint\n点击更新连接信息')
               : '通过自托管服务在 iPhone、Mac、Windows 和 Android 之间同步加密保险箱',
         ),
         trailing: const Icon(Icons.chevron_right),

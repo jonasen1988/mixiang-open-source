@@ -455,6 +455,9 @@ extension _Folder on VaultController {
       _localBeforeReplacement = _disk;
       _worker = null;
       _workerSyncedDisk = null;
+      _history = const _History();
+      _searchLockedNotes = false;
+      _autoFillView = null;
       _generation++;
       _key?.destroy();
       _key = null;

@@ -1,4 +1,5 @@
 """Run the Worker locally with throwaway R2, SQLite and four random tokens."""
+import argparse
 import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -30,11 +31,15 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def run(work):
+def run(work, r2):
     port = free_port()
     url = f'http://127.0.0.1:{port}'
     for name in ('worker.mjs', 'wrangler.toml'):
         shutil.copyfile(HERE.parent / name, work / name)
+    if r2:
+        with (work / 'wrangler.toml').open('a') as f:
+            f.write('\n[[r2_buckets]]\nbinding = "NODES"\nbucket_name = "mixiang-sync-test"\n')
+    print('Storage:', 'private R2 + SQLite' if r2 else 'SQLite')
     config = json.dumps([sha(t.encode()) for t in TOKENS])
     (work / '.dev.vars').write_text(f"SYNC_DEVICES='{config}'\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(('CLOUDFLARE_', 'CF_'))}
@@ -81,7 +86,7 @@ def run(work):
         print('Worker ready. Running four clients against empty local storage.')
         subprocess.run(['flutter', 'test', '--no-pub', '-r', 'expanded',
                         str((HERE / 'four_clients_test.dart').relative_to(ROOT))],
-                       cwd=ROOT, check=True, timeout=170,
+                       cwd=ROOT, check=True, timeout=330,
                        env={**env, 'MIXIANG_TEST_URL': url, 'MIXIANG_TEST_TOKENS': ','.join(TOKENS)})
         print('Checking the HTTP contract…')
         protocol(call)
@@ -146,10 +151,18 @@ def protocol(call):
     delta = call(f'changes?after={base}&through={base + 3}')
     assert delta['hashes'] == [winner, other, child]
     assert sha(call('nodes/' + child)) == child
+    # Cross multiple SQLite BLOB rows and verify exact byte order on read.
+    large = fixture('x' * (1100 * 1024))
+    call('nodes/' + large, status=404)
+    assert publish([large], base + 3) == {'head': base + 4}
+    assert sha(call('nodes/' + large)) == large
     print(f'Passed: {base} real revisions, authorization, digest, isolation, atomic batches, '
           'concurrent writers, idempotent retry and stable pagination.')
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--r2', action='store_true', help='use simulated R2 for encrypted nodes')
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='mixiang-sync-') as folder:
-        run(Path(folder))
+        run(Path(folder), args.r2)
