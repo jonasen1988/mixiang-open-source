@@ -1,0 +1,18 @@
+name = "mixiang-sync"
+main = "worker.mjs"
+compatibility_date = "2025-10-01"
+workers_dev = false
+preview_urls = false
+
+# Use a dedicated private bucket per deployment. Never expose it via r2.dev.
+[[r2_buckets]]
+binding = "NODES"
+bucket_name = "mixiang-sync-nodes"
+
+[[durable_objects.bindings]]
+name = "INDEX"
+class_name = "VaultIndex"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["VaultIndex"]

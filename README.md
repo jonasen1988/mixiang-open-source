@@ -4,6 +4,8 @@
 
 **1.16.0+59**　·　[下载最新发布版](https://github.com/jonasen1988/mixiang-open-source/releases/latest)　·　[MIT 许可证](LICENSE)　·　[开发与签名指南](docs/开发文档.md)
 
+当前开发分支新增手动输入恢复密钥的选项。另附 [Cloudflare 四端同步设计](docs/Cloudflare四端同步设计.md) 与[本地验证原型](server/cloudflare-sync/README.md)。同步原型尚未接入客户端，Android 应用仍在规划中。已发布的 v1.16.0 安装包只支持系统生成恢复密钥。
+
 开源版提供简体中文界面，无需订阅，不含好友聊天及其服务器、远程推送。AI 助手、七牛云备份和系统到期提醒仍可使用。第三方服务需自行配置账户和密钥，费用由对应服务商决定。
 
 | 功能 | iPhone | Mac | Windows x64 |
